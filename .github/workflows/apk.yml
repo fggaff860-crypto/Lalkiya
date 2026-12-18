@@ -1,534 +1,731 @@
 extends Node3D
 
-const SAVE_PATH = "user://lalkiya_save.cfg"
+# LALKIYA RUSH - Godot 4.3
+# 3-lane endless runner
+
+const SAVE_PATH = "user://lalkiya_rush_save.cfg"
+const FACE_PATH = "res://assets/lalkiya_face.png"
 const LANE_WIDTH = 2.5
 const PLAYER_Z = 3.0
-const FACE_PATH = "res://assets/lalkiya_face.png"
+const TARGET_DISTANCE = 1000
+const TARGET_SCORE = 5000
 
 var rng = RandomNumberGenerator.new()
 var player: Node3D
 var camera_3d: Camera3D
 var ui: CanvasLayer
+var labels = {}
+var objects: Array[Node3D] = []
 
 var score = 0
 var coins = 0
 var diamonds = 0
-var wins = 0
+var total_wins = 0
+var best_score = 0
 var distance = 0.0
 var speed = 17.0
 var lane = 1
-
 var jump_time = 0.0
 var slide_time = 0.0
 var spawn_timer = 0.0
 var started = false
 var game_over = false
 
-var character = "LALKIYA"
-var skyboard_owned = false
-
+var equipped_character = "LALKIYA"
+var equipped_board = "NONE"
 var owned = {
-    "LALKIYA": true,
-    "FEMALE": false,
-    "GOJO_STYLE": false
+	"LALKIYA": true,
+	"FEMALE": false,
+	"SORCERER": false
 }
-
-var objects: Array[Node3D] = []
-var labels = {}
+var mission_claimed = {
+	"distance": false,
+	"coins": false,
+	"score": false
+}
+var daily_claim_date = ""
 var touch_start = Vector2.ZERO
+var shop_created = false
 
 func _ready():
-    rng.randomize()
-    load_game()
-    create_world()
-    create_player()
-    create_ui()
+	rng.randomize()
+	_load_save()
+	_build_world()
+	_build_player()
+	_build_ui()
+	_update_ui()
 
 func _process(delta):
-    if not started or game_over:
-        return
+	if not started or game_over:
+		return
 
-    distance += speed * delta
-    score += int(speed * delta)
-    speed = minf(17.0 + distance * 0.0015, 29.0)
+	distance += speed * delta
+	score += int(speed * delta * 0.7)
+	speed = minf(30.0, 17.0 + distance * 0.0015)
 
-    spawn_timer -= delta
+	spawn_timer -= delta
+	if spawn_timer <= 0.0:
+		_spawn_row()
+		spawn_timer = maxf(0.65, 1.15 - distance * 0.00012)
 
-    if spawn_timer <= 0:
-        spawn_row()
-        spawn_timer = maxf(0.65, 1.15 - distance * 0.00015)
+	for obj in objects.duplicate():
+		if not is_instance_valid(obj):
+			objects.erase(obj)
+			continue
 
-    for obj in objects.duplicate():
-        if not is_instance_valid(obj):
-            objects.erase(obj)
-            continue
+		obj.position.z += speed * delta
 
-        obj.position.z += speed * delta
+		if obj.position.z > 12.0:
+			objects.erase(obj)
+			obj.queue_free()
+			continue
 
-        if obj.position.z > 12:
-            objects.erase(obj)
-            obj.queue_free()
-            continue
+		if obj.position.z >= 2.0 and obj.position.z <= 4.0:
+			if not obj.get_meta("passed", false):
+				if int(obj.get_meta("lane", -1)) == lane:
+					obj.set_meta("passed", true)
+					var kind = str(obj.get_meta("kind", "barrier"))
 
-        if obj.position.z >= 2.0 and obj.position.z <= 4.0:
-            if int(obj.get_meta("lane", -1)) == lane:
-                if not obj.get_meta("passed", false):
-                    obj.set_meta("passed", true)
+					if kind == "coin":
+						coins += 1
+						if coins % 20 == 0:
+							diamonds += 2
+						objects.erase(obj)
+						obj.queue_free()
+					elif kind == "diamond":
+						diamonds += 1
+						objects.erase(obj)
+						obj.queue_free()
+					elif kind == "train":
+						if jump_time <= 0.0 and slide_time <= 0.0:
+							_end_run()
+					elif kind == "barrier":
+						if jump_time <= 0.0:
+							_end_run()
+					elif kind == "low_barrier":
+						if slide_time <= 0.0:
+							_end_run()
 
-                    if obj.get_meta("kind") == "coin":
-                        coins += 1
-                        objects.erase(obj)
-                        obj.queue_free()
+	if jump_time > 0.0:
+		jump_time = maxf(0.0, jump_time - delta)
+		player.position.y = 0.7 + sin((0.65 - jump_time) / 0.65 * PI) * 2.0
+	else:
+		player.position.y = 0.7
 
-                    elif jump_time <= 0 and slide_time <= 0:
-                        end_run()
+	if slide_time > 0.0:
+		slide_time = maxf(0.0, slide_time - delta)
+		if slide_time == 0.0:
+			player.scale.y = 1.0
 
-    if jump_time > 0:
-        jump_time -= delta
-        player.position.y = 0.7 + sin((0.65 - jump_time) / 0.65 * PI) * 2.0
-    else:
-        player.position.y = 0.7
-
-    update_ui()
+	_update_ui()
 
 func _input(event):
-    if event is InputEventKey and event.pressed and not event.echo:
-        match event.keycode:
-            KEY_LEFT, KEY_A:
-                change_lane(-1)
-            KEY_RIGHT, KEY_D:
-                change_lane(1)
-            KEY_SPACE, KEY_UP, KEY_W:
-                jump()
-            KEY_DOWN, KEY_S:
-                slide()
-            KEY_ENTER:
-                if game_over:
-                    restart_game()
-
-    if event is InputEventScreenTouch:
-        if event.pressed:
-            touch_start = event.position
-        else:
-            var diff = event.position - touch_start
-
-            if diff.length() > 35:
-                if absf(diff.x) > absf(diff.y):
-                    change_lane(1 if diff.x > 0 else -1)
-                elif diff.y < 0:
-                    jump()
-                else:
-                    slide()
-
-func create_world():
-    var env = Environment.new()
-    env.background_mode = Environment.BG_SKY
-    env.sky = Sky.new()
-    env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-    env.ambient_light_color = Color(0.48, 0.58, 0.78)
-    env.ambient_light_energy = 0.8
-    env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-
-    var world = WorldEnvironment.new()
-    world.environment = env
-    add_child(world)
-
-    var sun = DirectionalLight3D.new()
-    sun.rotation_degrees = Vector3(-48, -28, 0)
-    sun.light_energy = 1.4
-    sun.shadow_enabled = true
-    add_child(sun)
-
-    camera_3d = Camera3D.new()
-    camera_3d.position = Vector3(0, 7, 11.5)
-    camera_3d.rotation_degrees = Vector3(-20, 0, 0)
-    camera_3d.fov = 68
-    add_child(camera_3d)
-    camera_3d.current = true
-
-    make_box(Vector3(0, -0.35, -25),
-        Vector3(13, 0.5, 90), Color(0.12, 0.16, 0.19))
-
-    for l in range(3):
-        var x = (l - 1) * LANE_WIDTH
-
-        make_box(Vector3(x, -0.05, -25),
-            Vector3(1.9, 0.12, 90), Color(0.20, 0.19, 0.17))
-
-        for z in range(-65, 15, 4):
-            make_box(Vector3(x, 0.04, z),
-                Vector3(1.8, 0.12, 0.35), Color(0.32, 0.23, 0.16))
-
-        for side in [-1, 1]:
-            make_box(Vector3(x + side * 0.68, 0.18, -25),
-                Vector3(0.12, 0.16, 90), Color(0.62, 0.68, 0.73), true)
-
-    for side in [-1, 1]:
-        make_box(Vector3(side * 8, 3, -28),
-            Vector3(2, 7, 85), Color(0.10, 0.17, 0.28))
-
-        for i in range(18):
-            var b = make_box(
-                Vector3(side * rng.randf_range(9, 15),
-                rng.randf_range(2, 8),
-                -rng.randf_range(5, 80)),
-                Vector3(rng.randf_range(2, 4),
-                rng.randf_range(4, 13),
-                rng.randf_range(3, 7)),
-                Color(0.12, 0.22, 0.36)
-            )
-
-func create_player():
-    player = Node3D.new()
-    player.position = Vector3(0, 0.7, PLAYER_Z)
-    add_child(player)
-    create_character("LALKIYA")
-
-func create_character(type):
-    character = type
-
-    for child in player.get_children():
-        child.queue_free()
-
-    var body_color = Color(0.035, 0.04, 0.055)
-
-    if type == "FEMALE":
-        body_color = Color(0.65, 0.12, 0.42)
-
-    if type == "GOJO_STYLE":
-        body_color = Color(0.88, 0.88, 0.96)
-
-    add_capsule(player, Vector3(0, 0.9, 0),
-        0.42, 1.15, body_color)
-
-    add_sphere(player, Vector3(0, 1.75, 0),
-        0.38, Color(0.76, 0.53, 0.39))
-
-    add_box_child(player, Vector3(0, 1.42, -0.04),
-        Vector3(0.72, 0.12, 0.48), Color(0.85, 0.04, 0.08))
-
-    add_box_child(player, Vector3(-0.22, 0.18, 0),
-        Vector3(0.22, 0.42, 0.3), Color.WHITE)
-
-    add_box_child(player, Vector3(0.22, 0.18, 0),
-        Vector3(0.22, 0.42, 0.3), Color.WHITE)
-
-    if type == "LALKIYA" and ResourceLoader.exists(FACE_PATH):
-        var texture = load(FACE_PATH) as Texture2D
-
-        if texture:
-            var face = Sprite3D.new()
-            face.texture = texture
-            face.pixel_size = 0.0022
-            face.position = Vector3(0, 1.76, -0.39)
-            face.rotation_degrees = Vector3(0, 180, 0)
-            player.add_child(face)
-
-    if type == "GOJO_STYLE":
-        add_box_child(player, Vector3(0, 2.0, -0.05),
-            Vector3(0.7, 0.16, 0.42), Color.BLACK)
-
-func create_ui():
-    ui = CanvasLayer.new()
-    add_child(ui)
-
-    var panel = PanelContainer.new()
-    panel.position = Vector2(18, 16)
-    panel.custom_minimum_size = Vector2(330, 110)
-    ui.add_child(panel)
-
-    var v = VBoxContainer.new()
-    panel.add_child(v)
-
-    labels["score"] = make_label(v, "SCORE 0")
-    labels["wallet"] = make_label(v, "COINS 0  DIAMONDS 0")
-    labels["distance"] = make_label(v, "DISTANCE 0 M")
-
-    var menu = HBoxContainer.new()
-    menu.position = Vector2(15, 135)
-    ui.add_child(menu)
-
-    add_button(menu, "START", start_game)
-    add_button(menu, "MISSIONS", show_missions)
-    add_button(menu, "SHOP", show_shop)
-
-    var controls = HBoxContainer.new()
-    controls.position = Vector2(15, 590)
-    ui.add_child(controls)
-
-    add_button(controls, "LEFT", func(): change_lane(-1))
-    add_button(controls, "JUMP", jump)
-    add_button(controls, "SLIDE", slide)
-    add_button(controls, "RIGHT", func(): change_lane(1))
-
-    labels["message"] = Label.new()
-    labels["message"].position = Vector2(300, 270)
-    labels["message"].size = Vector2(650, 180)
-    labels["message"].horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-    labels["message"].vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-    labels["message"].add_theme_font_size_override("font_size", 28)
-    ui.add_child(labels["message"])
-
-    labels["message"].text = "LALKIYA RUSH\nRUN • COLLECT • WIN"
-
-func make_label(parent, value):
-    var l = Label.new()
-    l.text = value
-    l.add_theme_font_size_override("font_size", 19)
-    parent.add_child(l)
-    return l
-
-func add_button(parent, title, callback):
-    var b = Button.new()
-    b.text = title
-    b.custom_minimum_size = Vector2(105, 48)
-    b.pressed.connect(callback)
-    parent.add_child(b)
-
-func start_game():
-    if game_over:
-        restart_game()
-
-    started = true
-    labels["message"].text = ""
-
-func change_lane(direction):
-    if not started or game_over:
-        return
-
-    lane = clampi(lane + direction, 0, 2)
-    player.position.x = (lane - 1) * LANE_WIDTH
-
-func jump():
-    if started and not game_over and jump_time <= 0:
-        jump_time = 0.65
-
-func slide():
-    if started and not game_over:
-        slide_time = 0.8
-        player.scale.y = 0.65
-
-        get_tree().create_timer(0.8).timeout.connect(
-            func():
-                if is_instance_valid(player):
-                    player.scale.y = 1.0
-        )
-
-func spawn_row():
-    var obstacle_lane = rng.randi_range(0, 2)
-    var kind = "train" if rng.randf() < 0.55 else "barrier"
-
-    spawn_obstacle(obstacle_lane, kind)
-
-    for l in range(3):
-        if l != obstacle_lane and rng.randf() < 0.72:
-            spawn_coin(l)
-
-func spawn_obstacle(l, kind):
-    var node = Node3D.new()
-    node.position = Vector3((l - 1) * LANE_WIDTH, 0, -65)
-    node.set_meta("kind", kind)
-    node.set_meta("lane", l)
-    add_child(node)
-
-    if kind == "train":
-        add_box_child(node, Vector3(0, 1.35, 0),
-            Vector3(2, 2.7, 5.2), Color(0.72, 0.08, 0.07))
-
-        add_box_child(node, Vector3(0, 2, -2.64),
-            Vector3(1.65, 0.65, 0.08), Color(0.2, 0.72, 0.95))
-
-        for x in [-0.65, 0.65]:
-            add_sphere_child(node, Vector3(x, 0.35, -2.7),
-                0.16, Color(0.95, 0.82, 0.2))
-    else:
-        add_box_child(node, Vector3(0, 0.65, 0),
-            Vector3(1.8, 1.3, 0.8), Color(0.95, 0.48, 0.04))
-
-    objects.append(node)
-
-func spawn_coin(l):
-    var node = Node3D.new()
-    node.position = Vector3((l - 1) * LANE_WIDTH, 1.2, -65)
-    node.set_meta("kind", "coin")
-    node.set_meta("lane", l)
-    add_child(node)
-
-    add_sphere_child(node, Vector3.ZERO, 0.38,
-        Color(1.0, 0.72, 0.04), true)
-
-    objects.append(node)
-
-func end_run():
-    game_over = true
-    started = false
-
-    labels["message"].text = "GAME OVER\nSCORE: %d\nPress START" % score
-
-    coins += int(score / 100)
-    save_game()
-    update_ui()
-
-func restart_game():
-    for obj in objects:
-        if is_instance_valid(obj):
-            obj.queue_free()
-
-    objects.clear()
-
-    score = 0
-    distance = 0
-    speed = 17
-    spawn_timer = 0
-    lane = 1
-
-    player.position = Vector3(0, 0.7, PLAYER_Z)
-    game_over = false
-    started = true
-
-func show_missions():
-    labels["message"].text = (
-        "MISSIONS\n"
-        + "RUN 500 METRES: %d/500\n" % int(distance)
-        + "COLLECT 100 COINS: %d/100\n" % coins
-        + "SCORE 2000: %d/2000" % score
-    )
-
-func show_shop():
-    labels["message"].text = (
-        "LALKIYA SHOP\n"
-        + "FEMALE RUNNER: 1000 COINS\n"
-        + "GOJO STYLE: 500 DIAMONDS\n"
-        + "BLUE SKYBOARD: 750 DIAMONDS"
-    )
-
-    add_button(ui, "BUY FEMALE", buy_female)
-    add_button(ui, "BUY GOJO", buy_gojo)
-    add_button(ui, "BUY BOARD", buy_board)
-
-func buy_female():
-    if owned["FEMALE"]:
-        create_character("FEMALE")
-    elif coins >= 1000:
-        coins -= 1000
-        owned["FEMALE"] = true
-        create_character("FEMALE")
-        save_game()
-    else:
-        labels["message"].text = "NEED 1000 COINS"
-
-    update_ui()
-
-func buy_gojo():
-    if owned["GOJO_STYLE"]:
-        create_character("GOJO_STYLE")
-    elif diamonds >= 500:
-        diamonds -= 500
-        owned["GOJO_STYLE"] = true
-        create_character("GOJO_STYLE")
-        save_game()
-    else:
-        labels["message"].text = "NEED 500 DIAMONDS"
-
-    update_ui()
-
-func buy_board():
-    if skyboard_owned:
-        labels["message"].text = "SKYBOARD ALREADY OWNED"
-    elif diamonds >= 750:
-        diamonds -= 750
-        skyboard_owned = true
-        save_game()
-        labels["message"].text = "BLUE SKYBOARD UNLOCKED"
-    else:
-        labels["message"].text = "NEED 750 DIAMONDS"
-
-    update_ui()
-
-func update_ui():
-    if not is_instance_valid(ui):
-        return
-
-    labels["score"].text = "SCORE: %d" % score
-    labels["wallet"].text = "COINS: %d   BLUE DIAMONDS: %d" % [coins, diamonds]
-    labels["distance"].text = "DISTANCE: %d M   WINS: %d" % [int(distance), wins]
-
-func save_game():
-    var cfg = ConfigFile.new()
-
-    cfg.set_value("player", "coins", coins)
-    cfg.set_value("player", "diamonds", diamonds)
-    cfg.set_value("player", "wins", wins)
-    cfg.set_value("player", "owned", owned)
-    cfg.set_value("player", "character", character)
-    cfg.set_value("player", "skyboard", skyboard_owned)
-
-    cfg.save(SAVE_PATH)
-
-func load_game():
-    var cfg = ConfigFile.new()
-
-    if cfg.load(SAVE_PATH) == OK:
-        coins = int(cfg.get_value("player", "coins", 0))
-        diamonds = int(cfg.get_value("player", "diamonds", 0))
-        wins = int(cfg.get_value("player", "wins", 0))
-        owned = cfg.get_value("player", "owned", owned)
-        character = str(cfg.get_value("player", "character", "LALKIYA"))
-        skyboard_owned = bool(cfg.get_value("player", "skyboard", false))
-
-func make_box(pos, size, color, metallic = false):
-    var m = MeshInstance3D.new()
-    var mesh = BoxMesh.new()
-    mesh.size = size
-    m.mesh = mesh
-    m.position = pos
-    m.material_override = make_material(color, metallic)
-    add_child(m)
-    return m
-
-func make_material(color, metallic = false):
-    var mat = StandardMaterial3D.new()
-    mat.albedo_color = color
-    mat.roughness = 0.3 if metallic else 0.65
-    mat.metallic = 0.7 if metallic else 0.0
-    return mat
-
-func add_box_child(parent, pos, size, color):
-    var m = MeshInstance3D.new()
-    var mesh = BoxMesh.new()
-    mesh.size = size
-    m.mesh = mesh
-    m.position = pos
-    m.material_override = make_material(color)
-    parent.add_child(m)
-
-func add_sphere(parent, pos, radius, color):
-    var m = MeshInstance3D.new()
-    var mesh = SphereMesh.new()
-    mesh.radius = radius
-    mesh.height = radius * 2.0
-    m.mesh = mesh
-    m.position = pos
-    m.material_override = make_material(color)
-    parent.add_child(m)
-
-func add_sphere_child(parent, pos, radius, color, metallic = false):
-    var m = MeshInstance3D.new()
-    var mesh = SphereMesh.new()
-    mesh.radius = radius
-    mesh.height = radius * 2.0
-    m.mesh = mesh
-    m.position = pos
-    m.material_override = make_material(color, metallic)
-    parent.add_child(m)
-
-func add_capsule(parent, pos, radius, height, color):
-    var m = MeshInstance3D.new()
-    var mesh = CapsuleMesh.new()
-    mesh.radius = radius
-    mesh.height = height
-    m.mesh = mesh
-    m.position = pos
-    m.material_override = make_material(color)
-    parent.add_child(m)
+	if event is InputEventKey and event.pressed and not event.echo:
+		match event.keycode:
+			KEY_LEFT, KEY_A:
+				_change_lane(-1)
+			KEY_RIGHT, KEY_D:
+				_change_lane(1)
+			KEY_UP, KEY_W, KEY_SPACE:
+				_jump()
+			KEY_DOWN, KEY_S:
+				_slide()
+			KEY_ENTER:
+				if game_over:
+					_restart()
+				elif not started:
+					_start_run()
+
+	if event is InputEventScreenTouch:
+		if event.pressed:
+			touch_start = event.position
+		else:
+			var diff = event.position - touch_start
+			if diff.length() > 35.0:
+				if absf(diff.x) > absf(diff.y):
+					_change_lane(1 if diff.x > 0 else -1)
+				elif diff.y < 0:
+					_jump()
+				else:
+					_slide()
+
+func _build_world():
+	var env = Environment.new()
+	env.background_mode = Environment.BG_SKY
+	env.sky = Sky.new()
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.55, 0.65, 0.85)
+	env.ambient_light_energy = 1.0
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+
+	var world_env = WorldEnvironment.new()
+	world_env.environment = env
+	add_child(world_env)
+
+	var sun = DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-48, -28, 0)
+	sun.light_energy = 1.4
+	sun.shadow_enabled = true
+	add_child(sun)
+
+	camera_3d = Camera3D.new()
+	camera_3d.position = Vector3(0, 7.0, 11.5)
+	camera_3d.rotation_degrees = Vector3(-20, 0, 0)
+	camera_3d.fov = 68
+	add_child(camera_3d)
+	camera_3d.current = true
+
+	_make_box("Ground", Vector3(0, -0.35, -25), Vector3(13, 0.5, 100), Color(0.10, 0.13, 0.17))
+
+	for l in range(3):
+		var x = float(l - 1) * LANE_WIDTH
+		_make_box("TrackBed", Vector3(x, -0.05, -25), Vector3(1.9, 0.12, 100), Color(0.22, 0.20, 0.18))
+
+		for z in range(-75, 20, 4):
+			_make_box("Sleeper", Vector3(x, 0.04, float(z)), Vector3(1.8, 0.12, 0.35), Color(0.34, 0.24, 0.16))
+
+		for side in [-1, 1]:
+			_make_box("Rail", Vector3(x + float(side) * 0.68, 0.18, -25), Vector3(0.12, 0.16, 100), Color(0.68, 0.72, 0.78), true)
+
+	for side in [-1, 1]:
+		for i in range(22):
+			var bx = float(side) * rng.randf_range(9.0, 15.0)
+			var by = rng.randf_range(2.0, 8.0)
+			var bz = -rng.randf_range(5.0, 95.0)
+			var bsize = Vector3(rng.randf_range(2.0, 4.0), rng.randf_range(4.0, 14.0), rng.randf_range(3.0, 7.0))
+			var building = _make_box("Building", Vector3(bx, by, bz), bsize, Color(0.12, 0.22, 0.36))
+			building.material_override = _mat(Color(0.10, 0.18, 0.30), 0.35, 0.1)
+
+func _build_player():
+	player = Node3D.new()
+	player.position = Vector3(0, 0.7, PLAYER_Z)
+	add_child(player)
+	_create_character_visual()
+
+func _create_character_visual():
+	for child in player.get_children():
+		child.queue_free()
+
+	var body_color = Color(0.035, 0.04, 0.07)
+	var skin_color = Color(0.76, 0.53, 0.39)
+
+	if equipped_character == "FEMALE":
+		body_color = Color(0.72, 0.08, 0.38)
+	elif equipped_character == "SORCERER":
+		body_color = Color(0.88, 0.88, 0.98)
+		skin_color = Color(0.91, 0.72, 0.61)
+
+	_add_capsule(player, Vector3(0, 0.9, 0), 0.42, 1.15, body_color)
+	_add_sphere(player, Vector3(0, 1.75, 0), 0.38, skin_color)
+
+	if equipped_character == "LALKIYA" and ResourceLoader.exists(FACE_PATH):
+		var face_texture = load(FACE_PATH) as Texture2D
+		if face_texture != null:
+			var face = Sprite3D.new()
+			face.texture = face_texture
+			face.pixel_size = 0.0022
+			face.position = Vector3(0, 1.76, -0.39)
+			face.rotation_degrees = Vector3(0, 180, 0)
+			player.add_child(face)
+
+	elif equipped_character == "SORCERER":
+		_add_box_child(player, Vector3(0, 1.76, -0.36), Vector3(0.62, 0.13, 0.08), Color(0.02, 0.02, 0.08))
+		_add_box_child(player, Vector3(0, 2.12, 0), Vector3(0.82, 0.16, 0.55), Color(0.10, 0.10, 0.22))
+		_add_sphere_child(player, Vector3(0, 2.18, 0), 0.12, Color(0.10, 0.45, 1.0), true)
+
+	else:
+		_add_sphere(player, Vector3(0, 2.05, 0), 0.39, Color(0.12, 0.07, 0.05))
+
+	_add_box_child(player, Vector3(-0.22, 0.18, 0), Vector3(0.22, 0.42, 0.3), Color(0.92, 0.92, 0.96))
+	_add_box_child(player, Vector3(0.22, 0.18, 0), Vector3(0.22, 0.42, 0.3), Color(0.92, 0.92, 0.96))
+
+	if equipped_board != "NONE":
+		_add_box_child(player, Vector3(0, -0.12, 0.1), Vector3(1.25, 0.12, 0.42), Color(0.02, 0.45, 1.0), true)
+
+func _build_ui():
+	ui = CanvasLayer.new()
+	add_child(ui)
+
+	var top = PanelContainer.new()
+	top.position = Vector2(12, 10)
+	top.custom_minimum_size = Vector2(370, 112)
+	ui.add_child(top)
+
+	var stats = VBoxContainer.new()
+	top.add_child(stats)
+
+	labels["score"] = _label(stats, "SCORE 0")
+	labels["wallet"] = _label(stats, "COINS 0  |  DIAMONDS 0")
+	labels["distance"] = _label(stats, "DISTANCE 0 m  |  WINS 0")
+
+	var menu = HBoxContainer.new()
+	menu.position = Vector2(12, 135)
+	menu.add_theme_constant_override("separation", 5)
+	ui.add_child(menu)
+
+	_add_button(menu, "START", _start_run)
+	_add_button(menu, "MISSIONS", _show_missions)
+	_add_button(menu, "SHOP", _show_shop)
+	_add_button(menu, "REWARDS", _claim_daily_reward)
+
+	var controls = HBoxContainer.new()
+	controls.position = Vector2(12, 625)
+	controls.add_theme_constant_override("separation", 8)
+	ui.add_child(controls)
+
+	_add_button(controls, "LEFT", func(): _change_lane(-1))
+	_add_button(controls, "JUMP", _jump)
+	_add_button(controls, "SLIDE", _slide)
+	_add_button(controls, "RIGHT", func(): _change_lane(1))
+
+	labels["message"] = Label.new()
+	labels["message"].position = Vector2(180, 250)
+	labels["message"].size = Vector2(920, 280)
+	labels["message"].horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	labels["message"].vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	labels["message"].autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	labels["message"].add_theme_font_size_override("font_size", 27)
+	ui.add_child(labels["message"])
+
+	labels["message"].text = "LALKIYA RUSH\nRUN • COLLECT • WIN\nPress START or swipe to play"
+
+func _label(parent, value):
+	var label = Label.new()
+	label.text = value
+	label.add_theme_font_size_override("font_size", 18)
+	parent.add_child(label)
+	return label
+
+func _add_button(parent, title, callback):
+	var button = Button.new()
+	button.text = title
+	button.custom_minimum_size = Vector2(105, 48)
+	button.pressed.connect(callback)
+	parent.add_child(button)
+
+func _start_run():
+	if game_over:
+		_restart()
+	started = true
+	labels["message"].text = ""
+
+func _change_lane(direction):
+	if not started or game_over:
+		return
+	lane = clampi(lane + direction, 0, 2)
+	player.position.x = float(lane - 1) * LANE_WIDTH
+
+func _jump():
+	if started and not game_over and jump_time <= 0.0 and slide_time <= 0.0:
+		jump_time = 0.65
+
+func _slide():
+	if started and not game_over and slide_time <= 0.0 and jump_time <= 0.0:
+		slide_time = 0.8
+		player.scale.y = 0.65
+
+func _spawn_row():
+	var obstacle_lane = rng.randi_range(0, 2)
+	var choice = rng.randf()
+
+	var kind = "train"
+	if choice < 0.30:
+		kind = "barrier"
+	elif choice < 0.48:
+		kind = "low_barrier"
+
+	_spawn_obstacle(obstacle_lane, kind)
+
+	for l in range(3):
+		if l != obstacle_lane and rng.randf() < 0.75:
+			_spawn_coin(l)
+
+	if rng.randf() < 0.22:
+		_spawn_diamond(rng.randi_range(0, 2))
+
+func _spawn_obstacle(target_lane, kind):
+	var node = Node3D.new()
+	node.position = Vector3(float(target_lane - 1) * LANE_WIDTH, 0, -65)
+	node.set_meta("kind", kind)
+	node.set_meta("lane", target_lane)
+	add_child(node)
+
+	if kind == "train":
+		# Procedural train body, windows, front lights and wheels.
+		_add_box_child(node, Vector3(0, 1.5, 0), Vector3(2.1, 3.0, 5.5), Color(0.68, 0.06, 0.06))
+		_add_box_child(node, Vector3(0, 2.9, -0.2), Vector3(2.0, 0.18, 5.2), Color(0.15, 0.15, 0.18), true)
+		_add_box_child(node, Vector3(0, 2.0, -2.78), Vector3(1.6, 0.7, 0.08), Color(0.12, 0.55, 0.8), true)
+		_add_box_child(node, Vector3(-0.55, 1.7, -2.84), Vector3(0.12, 0.12, 0.05), Color(1.0, 0.85, 0.2), true)
+		_add_box_child(node, Vector3(0.55, 1.7, -2.84), Vector3(0.12, 0.12, 0.05), Color(1.0, 0.85, 0.2), true)
+
+		for x in [-0.72, 0.72]:
+			for z in [-1.8, 0.0, 1.8]:
+				_add_sphere_child(node, Vector3(x, 0.35, z), 0.25, Color(0.08, 0.08, 0.09), true)
+	else:
+		var height = 1.25 if kind == "barrier" else 0.65
+		var y = 0.65 if kind == "barrier" else 1.45
+		_add_box_child(node, Vector3(0, y, 0), Vector3(1.9, height, 0.8), Color(1.0, 0.43, 0.03))
+		_add_box_child(node, Vector3(0, y, -0.42), Vector3(1.7, 0.12, 0.08), Color(0.95, 0.9, 0.1))
+
+	objects.append(node)
+
+func _spawn_coin(target_lane):
+	var node = Node3D.new()
+	node.position = Vector3(float(target_lane - 1) * LANE_WIDTH, 1.2, -65)
+	node.set_meta("kind", "coin")
+	node.set_meta("lane", target_lane)
+	add_child(node)
+	_add_sphere_child(node, Vector3.ZERO, 0.34, Color(1.0, 0.72, 0.04), true)
+	objects.append(node)
+
+func _spawn_diamond(target_lane):
+	var node = Node3D.new()
+	node.position = Vector3(float(target_lane - 1) * LANE_WIDTH, 1.5, -65)
+	node.set_meta("kind", "diamond")
+	node.set_meta("lane", target_lane)
+	add_child(node)
+	_add_sphere_child(node, Vector3.ZERO, 0.42, Color(0.02, 0.55, 1.0), true)
+	objects.append(node)
+
+func _end_run():
+	game_over = true
+	started = false
+	best_score = maxi(best_score, score)
+
+	if distance >= TARGET_DISTANCE or score >= TARGET_SCORE:
+		total_wins += 1
+		diamonds += 10
+		labels["message"].text = "YOU WIN! 🏆\nScore: %d\nDistance: %d m\n+10 BLUE DIAMONDS\nTap START to play again" % [score, int(distance)]
+	else:
+		labels["message"].text = "RUN OVER\nScore: %d\nDistance: %d m\nBest score: %d\nTarget: %d m or %d score\nTap START to try again" % [score, int(distance), best_score, TARGET_DISTANCE, TARGET_SCORE]
+
+	_save_game()
+
+func _restart():
+	for obj in objects:
+		if is_instance_valid(obj):
+			obj.queue_free()
+	objects.clear()
+
+	score = 0
+	distance = 0.0
+	speed = 17.0
+	spawn_timer = 0.0
+	lane = 1
+	jump_time = 0.0
+	slide_time = 0.0
+	player.position = Vector3(0, 0.7, PLAYER_Z)
+	player.scale = Vector3.ONE
+	game_over = false
+	started = true
+	labels["message"].text = ""
+
+func _show_missions():
+	var d = "CLAIMED" if mission_claimed["distance"] else "REWARD 100 COINS"
+	var c = "CLAIMED" if mission_claimed["coins"] else "REWARD 150 COINS"
+	var s = "CLAIMED" if mission_claimed["score"] else "REWARD 300 COINS"
+
+	labels["message"].text = "MISSIONS\n\nRun 500 metres: %d/500 - %s\nCollect 100 coins: %d/100 - %s\nScore 2000 points: %d/2000 - %s\n\nUse CLAIM MISSIONS to collect completed rewards." % [
+		int(distance), d, coins, c, score, s
+	]
+
+func _claim_missions():
+	var reward = 0
+
+	if distance >= 500 and not mission_claimed["distance"]:
+		mission_claimed["distance"] = true
+		reward += 100
+
+	if coins >= 100 and not mission_claimed["coins"]:
+		mission_claimed["coins"] = true
+		reward += 150
+
+	if score >= 2000 and not mission_claimed["score"]:
+		mission_claimed["score"] = true
+		reward += 300
+
+	if reward > 0:
+		coins += reward
+		labels["message"].text = "MISSION REWARDS COLLECTED!\n+%d COINS" % reward
+		_save_game()
+	else:
+		labels["message"].text = "No new mission reward available yet."
+
+	_update_ui()
+
+func _show_shop():
+	labels["message"].text = "RUNNER SHOP\n\nFemale Runner: 1000 coins\nAnime Sorcerer: 500 blue diamonds\nBlue Skyboard: 750 blue diamonds\n\nSelect a buy button below."
+
+	if shop_created:
+		return
+	shop_created = true
+
+	var row = HBoxContainer.new()
+	row.position = Vector2(12, 195)
+	row.add_theme_constant_override("separation", 5)
+	ui.add_child(row)
+
+	_add_button(row, "BUY FEMALE", func(): _buy_character("FEMALE", 1000, "coins"))
+	_add_button(row, "BUY SORCERER", func(): _buy_character("SORCERER", 500, "diamonds"))
+	_add_button(row, "BUY SKYBOARD", _buy_board)
+	_add_button(row, "MISSIONS CLAIM", _claim_missions)
+
+func _buy_character(character, price, currency):
+	if owned.get(character, false):
+		equipped_character = character
+	elif currency == "coins" and coins >= price:
+		coins -= price
+		owned[character] = true
+		equipped_character = character
+	elif currency == "diamonds" and diamonds >= price:
+		diamonds -= price
+		owned[character] = true
+		equipped_character = character
+	else:
+		labels["message"].text = "Not enough coins or diamonds. Play and collect rewards."
+		return
+
+	_create_character_visual()
+	_save_game()
+	_update_ui()
+	labels["message"].text = character + " EQUIPPED!"
+
+func _buy_board():
+	if equipped_board != "NONE":
+		labels["message"].text = "Skyboard already unlocked."
+	elif diamonds >= 750:
+		diamonds -= 750
+		equipped_board = "BLUE SKYBOARD"
+		_create_character_visual()
+		_save_game()
+		_update_ui()
+		labels["message"].text = "BLUE SKYBOARD UNLOCKED!"
+	else:
+		labels["message"].text = "You need 750 blue diamonds."
+
+func _claim_daily_reward():
+	var today = Time.get_date_string_from_system()
+
+	if daily_claim_date == today:
+		labels["message"].text = "Daily reward already collected today. Come back tomorrow!"
+		return
+
+	daily_claim_date = today
+	coins += 100
+	diamonds += 5
+	_save_game()
+	_update_ui()
+	labels["message"].text = "DAILY REWARD COLLECTED!\n+100 COINS\n+5 BLUE DIAMONDS"
+
+func _update_ui():
+	if not is_instance_valid(ui):
+		return
+
+	labels["score"].text = "SCORE: %d  |  BEST: %d" % [score, best_score]
+	labels["wallet"].text = "COINS: %d  |  BLUE DIAMONDS: %d" % [coins, diamonds]
+	labels["distance"].text = "DISTANCE: %d m  |  WINS: %d" % [int(distance), total_wins]
+
+func _save_game():
+	var cfg = ConfigFile.new()
+	cfg.set_value("player", "coins", coins)
+	cfg.set_value("player", "diamonds", diamonds)
+	cfg.set_value("player", "wins", total_wins)
+	cfg.set_value("player", "best_score", best_score)
+	cfg.set_value("player", "owned", owned)
+	cfg.set_value("player", "equipped_character", equipped_character)
+	cfg.set_value("player", "equipped_board", equipped_board)
+	cfg.set_value("player", "daily_claim_date", daily_claim_date)
+	cfg.set_value("missions", "claimed", mission_claimed)
+	cfg.save(SAVE_PATH)
+
+func _load_save():
+	var cfg = ConfigFile.new()
+	if cfg.load(SAVE_PATH) == OK:
+		coins = int(cfg.get_value("player", "coins", 0))
+		diamonds = int(cfg.get_value("player", "diamonds", 0))
+		total_wins = int(cfg.get_value("player", "wins", 0))
+		best_score = int(cfg.get_value("player", "best_score", 0))
+		owned = cfg.get_value("player", "owned", owned)
+		equipped_character = str(cfg.get_value("player", "equipped_character", "LALKIYA"))
+		equipped_board = str(cfg.get_value("player", "equipped_board", "NONE"))
+		daily_claim_date = str(cfg.get_value("player", "daily_claim_date", ""))
+		mission_claimed = cfg.get_value("missions", "claimed", mission_claimed)
+
+func _make_box(node_name, pos, size, color, metallic = false):
+	var mesh_instance = MeshInstance3D.new()
+	mesh_instance.name = node_name
+	var mesh = BoxMesh.new()
+	mesh.size = size
+	mesh_instance.mesh = mesh
+	mesh_instance.position = pos
+	mesh_instance.material_override = _mat(color, 0.3, 0.6 if metallic else 0.05)
+	add_child(mesh_instance)
+	return mesh_instance
+
+func _mat(color, roughness = 0.55, metallic = 0.0):
+	var material = StandardMaterial3D.new()
+	material.albedo_color = color
+	material.roughness = roughness
+	material.metallic = metallic
+	return material
+
+func _add_box_child(parent, pos, size, color, metallic = false):
+	var mesh_instance = MeshInstance3D.new()
+	var mesh = BoxMesh.new()
+	mesh.size = size
+	mesh_instance.mesh = mesh
+	mesh_instance.position = pos
+	mesh_instance.material_override = _mat(color, 0.3, 0.5 if metallic else 0.0)
+	parent.add_child(mesh_instance)
+
+func _add_sphere(parent, pos, radius, color):
+	var mesh_instance = MeshInstance3D.new()
+	var mesh = SphereMesh.new()
+	mesh.radius = radius
+	mesh.height = radius * 2.0
+	mesh_instance.mesh = mesh
+	mesh_instance.position = pos
+	mesh_instance.material_override = _mat(color)
+	parent.add_child(mesh_instance)
+
+func _add_sphere_child(parent, pos, radius, color, metallic = false):
+	var mesh_instance = MeshInstance3D.new()
+	var mesh = SphereMesh.new()
+	mesh.radius = radius
+	mesh.height = radius * 2.0
+	mesh_instance.mesh = mesh
+	mesh_instance.position = pos
+	mesh_instance.material_override = _mat(color, 0.25, 0.7 if metallic else 0.0)
+	parent.add_child(mesh_instance)
+
+func _add_capsule(parent, pos, radius, height, color):
+	var mesh_instance = MeshInstance3D.new()
+	var mesh = CapsuleMesh.new()
+	mesh.radius = radius
+	mesh.height = height
+	mesh_instance.mesh = mesh
+	mesh_instance.position = pos
+	mesh_instance.material_override = _mat(color)
+	parent.add_child(mesh_instance)
     
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/game.gd" id="1"]
+
+[node name="LalkiyaRush" type="Node3D"]
+script = ExtResource("1")
+config_version=5
+
+[application]
+config/name="LALKIYA RUSH"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.3", "GL Compatibility")
+config/description="LALKIYA RUSH - 3D Endless Runner"
+
+[display]
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/mode="canvas_items"
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+textures/default_filters/use_nearest_mipmap_filter=false
+environment/defaults/default_clear_color=Color(0.035, 0.055, 0.10, 1)
+name: LALKIYA RUSH Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    container:
+      image: barichello/godot-ci:4.3
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Find project
+        run: |
+          set -e
+          PROJECT_FILE="$(find . -name project.godot -not -path './.git/*' -print -quit)"
+          test -n "$PROJECT_FILE"
+          PROJECT_DIR="$(dirname "$PROJECT_FILE")"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          test -f "$PROJECT_DIR/main.tscn"
+          test -f "$PROJECT_DIR/scripts/game.gd"
+          test -f "$PROJECT_DIR/export_presets.cfg"
+
+      - name: Import and check
+        run: |
+          godot --version
+          godot --headless --editor --path "$PROJECT_DIR" --import
+          godot --headless --path "$PROJECT_DIR" --editor --quit
+
+      - name: Export APK
+        run: |
+          mkdir -p build
+          godot --headless --path "$PROJECT_DIR" \
+            --export-debug "Android" \
+            "$GITHUB_WORKSPACE/build/LALKIYA-RUSH.apk"
+          test -s "$GITHUB_WORKSPACE/build/LALKIYA-RUSH.apk"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: LALKIYA-RUSH-ANDROID-APK
+          path: build/LALKIYA-RUSH.apk
+          if-no-files-found: error
+          retention-days: 14
+          
+[preset.0]
+
+name="Android"
+platform="Android"
+runnable=true
+dedicated_server=false
+custom_features=""
+export_filter="all_resources"
+include_filter=""
+exclude_filter=""
+export_path="build/LALKIYA-RUSH.apk"
+encryption_include_filters=""
+encryption_exclude_filters=""
+encrypt_pck=false
+encrypt_directory=false
+
+[preset.0.options]
+
+custom_template/debug=""
+custom_template/release=""
+gradle_build/use_gradle_build=false
+architectures/arm64-v8a=true
+architectures/armeabi-v7a=false
+version/code=1
+version/name="1.0"
+package/unique_name="com.lalkiya.rush"
+package/name="LALKIYA RUSH"
+package/signed=true
+screen/immersive_mode=true
+LALKIYA_RUSH/
+│
+├── project.godot
+├── main.tscn
+├── export_presets.cfg
+│
+├── scripts/
+│   └── game.gd
+│
+├── assets/
+│   └── lalkiya_face.png
+│
+└── .github/
+    └── workflows/
+        └── android.yml
