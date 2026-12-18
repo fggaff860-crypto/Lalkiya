@@ -19,78 +19,65 @@ jobs:
       - name: Download project
         uses: actions/checkout@v4
 
-      - name: Prepare Writable Project
+      - name: Fix Godot CI Environment
+        shell: bash
         run: |
           set -e
-          mkdir -p /tmp/lalkiya-rush
-          cp -a "$GITHUB_WORKSPACE/." /tmp/lalkiya-rush/
-          chmod -R u+rwX /tmp/lalkiya-rush
 
-      - name: Create Android Export Preset
-        run: |
-          cd /tmp/lalkiya-rush
+          echo "Setting up Godot templates and SDK"
 
-          cat > export_presets.cfg <<'EOF'
-          [preset.0]
+          mkdir -p "$HOME/.config/godot"
+          mkdir -p "$HOME/.local/share/godot/export_templates/4.3.stable"
 
-          name="Android"
-          platform="Android"
-          runnable=true
-          dedicated_server=false
-          custom_features=""
-          export_filter="all_resources"
-          include_filter=""
-          exclude_filter=""
-          export_path=""
-          patches=PackedStringArray()
-          encryption_include_filters=""
-          encryption_exclude_filters=""
-          encrypt_pck=false
-          encrypt_directory=false
+          if [ -d /root/.local/share/godot/export_templates/4.3.stable ]; then
+            cp -a /root/.local/share/godot/export_templates/4.3.stable/. \
+              "$HOME/.local/share/godot/export_templates/4.3.stable/"
+          fi
 
-          [preset.0.options]
+          if [ -d /root/.config/godot ]; then
+            cp -a /root/.config/godot/. "$HOME/.config/godot/"
+          fi
 
-          custom_template/debug=""
-          custom_template/release=""
-          gradle_build/use_gradle_build=false
-          gradle_build/export_format=0
-          gradle_build/min_sdk=""
-          gradle_build/target_sdk=""
-          architectures/armeabi-v7a=true
-          architectures/arm64-v8a=true
-          architectures/x86=false
-          architectures/x86_64=false
-          version/code=1
-          version/name="1.0"
-          package/unique_name="com.lalkiya.rush"
-          package/name="Lalkiya Rush"
-          package/signed=true
-          screen/immersive_mode=true
-          user_data_backup/allow=false
-          permissions/internet=true
-          EOF
+          chmod -R u+rwX "$GITHUB_WORKSPACE"
 
-          sed -i 's/^          //' export_presets.cfg
+          mkdir -p "$GITHUB_WORKSPACE/.godot"
+          mkdir -p "$GITHUB_WORKSPACE/build"
+
+          echo "Checking Android SDK"
+          test -d /usr/lib/android-sdk
+          test -d /usr/lib/jvm/java-17-openjdk-amd64
+
+          echo "Checking export templates"
+          test -f "$HOME/.local/share/godot/export_templates/4.3.stable/android_debug.apk"
+
+          echo "Environment ready"
 
       - name: Import Godot Project
+        shell: bash
         run: |
-          cd /tmp/lalkiya-rush
+          set -e
+
+          cd "$GITHUB_WORKSPACE"
+
           godot --headless --editor --path . --quit
 
       - name: Build APK
+        shell: bash
         run: |
           set -e
-          cd /tmp/lalkiya-rush
-          mkdir -p build
+
+          cd "$GITHUB_WORKSPACE"
 
           godot --headless --path . \
             --export-debug "Android" \
-            build/LalkiyaRush.apk
+            "$GITHUB_WORKSPACE/build/LalkiyaRush.apk"
+
+          test -f build/LalkiyaRush.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: LALKIYA-RUSH
-          path: /tmp/lalkiya-rush/build/LalkiyaRush.apk
+          path: build/LalkiyaRush.apk
           if-no-files-found: error
           
