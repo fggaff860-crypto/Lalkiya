@@ -5,8 +5,6 @@ signal currency_updated
 signal item_purchased
 
 const SAVE_PATH := "user://lalkiya_progression.cfg"
-
-var diamonds: int = 0
 var trophies: int = 0
 var total_wins: int = 0
 
