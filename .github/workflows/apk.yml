@@ -1,129 +1,209 @@
-name: Build APK
 
-on:
-  push:
-    branches: [main, master]
-  workflow_dispatch:
+using UnityEngine;
+using UnityEngine.SceneManagement;
 
-env:
-  GODOT_VERSION: "4.3"
+public class BRGameManager : MonoBehaviour
+{
+    public static BRGameManager Instance { get; private set; }
 
-jobs:
-  android:
-    name: Android APK
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
+    public enum GameMode
+    {
+        Offline,
+        Online
+    }
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
+    public GameMode currentMode = GameMode.Offline;
 
-      - name: Find project folder
-        run: |
-          PF=$(find . -name project.godot -not -path "*/.godot/*" | head -1)
-          if [ -z "$PF" ]; then
-            Z=$(find . -maxdepth 3 -iname "*.zip" -not -path "./.git/*" | head -1)
-            if [ -n "$Z" ]; then
-              echo "Zip mila: $Z, extract kar raha hu"
-              mkdir -p unpacked
-              unzip -q "$Z" -d unpacked
-              PF=$(find unpacked -name project.godot | head -1)
-            fi
-          fi
-          if [ -z "$PF" ]; then
-            echo "project.godot nahi mili. Repo ki files ye hain:"
-            find . -not -path "./.git/*" | head -50
-            exit 1
-          fi
-          echo "PROJECT_DIR=$(dirname "$PF")" >> $GITHUB_ENV
-          echo "Project folder: $(dirname "$PF")"
+    public bool GameStarted { get; private set; }
 
-      - name: Install Android SDK parts
-        run: |
-          SDKM=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
-          yes | $SDKM --licenses > /dev/null || true
-          $SDKM "platform-tools" "build-tools;34.0.0" "platforms;android-34"
+    private void Awake()
+    {
+        if (Instance != null && Instance != this)
+        {
+            Destroy(gameObject);
+            return;
+        }
 
-      - name: Install Godot and export templates
-        run: |
-          BASE=https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable
-          wget -q $BASE/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip
-          wget -q $BASE/Godot_v${GODOT_VERSION}-stable_export_templates.tpz
-          unzip -q Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip
-          sudo mv Godot_v${GODOT_VERSION}-stable_linux.x86_64 /usr/local/bin/godot
-          mkdir -p ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
-          unzip -q Godot_v${GODOT_VERSION}-stable_export_templates.tpz
-          mv templates/* ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable/
+        Instance = this;
+        DontDestroyOnLoad(gameObject);
+    }
 
-      - name: Create debug keystore and editor settings
-        run: |
-          keytool -genkey -v -keystore $HOME/debug.keystore -storepass android -alias androiddebugkey \
-            -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
-          mkdir -p ~/.config/godot
-          cat > ~/.config/godot/editor_settings-4.3.tres <<EOS
-          [gd_resource type="EditorSettings" format=3]
+    public void StartOffline()
+    {
+        currentMode = GameMode.Offline;
+        SceneManager.LoadScene("BattleMap");
+    }
 
-          [resource]
-          export/android/android_sdk_path = "$ANDROID_HOME"
-          export/android/java_sdk_path = "$JAVA_HOME"
-          export/android/debug_keystore = "$HOME/debug.keystore"
-          export/android/debug_keystore_user = "androiddebugkey"
-          export/android/debug_keystore_pass = "android"
-          EOS
+    public void StartOnline()
+    {
+        currentMode = GameMode.Online;
 
-      - name: Create export preset
-        run: |
-          cd "$PROJECT_DIR"
-          cat > export_presets.cfg <<'EOP'
-          [preset.0]
+        Debug.Log(
+            "Online multiplayer server integration pending."
+        );
+    }
 
-          name="Android"
-          platform="Android"
-          runnable=true
-          advanced_options=false
-          dedicated_server=false
-          custom_features=""
-          export_filter="all_resources"
-          include_filter=""
-          exclude_filter="tools/*, README.md"
-          export_path=""
-          encryption_include_filters=""
-          encryption_exclude_filters=""
-          encrypt_pck=false
-          encrypt_directory=false
+    public void SetGameStarted(bool value)
+    {
+        GameStarted = value;
+    }
 
-          [preset.0.options]
+    public void ReturnToMenu()
+    {
+        GameStarted = false;
+        SceneManager.LoadScene("MainMenu");
+    }
+}
+using UnityEngine;
+using System;
 
-          gradle_build/use_gradle_build=false
-          architectures/armeabi-v7a=false
-          architectures/arm64-v8a=true
-          architectures/x86=false
-          architectures/x86_64=false
-          version/code=2
-          version/name="1.1"
-          package/unique_name="com.lalkiya.racing"
-          package/name="LALKIYA RACING"
-          package/signed=true
-          screen/immersive_mode=true
-          EOP
-          cat export_presets.cfg
+public class BRHealth : MonoBehaviour
+{
+    public float maxHealth = 100f;
 
-      - name: Import project
-        run: |
-          cd "$PROJECT_DIR"
-          godot --headless --import || true
+    public float CurrentHealth { get; private set; }
 
-      - name: Export APK
-        run: |
-          mkdir -p "$GITHUB_WORKSPACE/build"
-          cd "$PROJECT_DIR"
-          godot --headless --export-debug "Android" "$GITHUB_WORKSPACE/build/LALKIYA-RACING.apk"
-          ls -la "$GITHUB_WORKSPACE/build"
+    public bool IsAlive { get; private set; }
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: LALKIYA-RACING-apk
-          path: build/LALKIYA-RACING.apk
+    public event Action<float> OnHealthChanged;
+    public event Action OnDeath;
+
+    private void Awake()
+    {
+        CurrentHealth = maxHealth;
+        IsAlive = true;
+    }
+
+    public void TakeDamage(float amount)
+    {
+        if (!IsAlive || amount <= 0f)
+            return;
+
+        CurrentHealth = Mathf.Clamp(
+            CurrentHealth - amount,
+            0f,
+            maxHealth
+        );
+
+        OnHealthChanged?.Invoke(CurrentHealth);
+
+        if (CurrentHealth <= 0f)
+        {
+            IsAlive = false;
+            OnDeath?.Invoke();
+        }
+    }
+
+    public void Heal(float amount)
+    {
+        if (!IsAlive || amount <= 0f)
+            return;
+
+        CurrentHealth = Mathf.Clamp(
+            CurrentHealth + amount,
+            0f,
+            maxHealth
+        );
+
+        OnHealthChanged?.Invoke(CurrentHealth);
+    }
+
+    public void ResetHealth()
+    {
+        CurrentHealth = maxHealth;
+        IsAlive = true;
+        OnHealthChanged?.Invoke(CurrentHealth);
+    }
+}
+using UnityEngine;
+
+public class BRSafeZone : MonoBehaviour
+{
+    public float startingRadius = 100f;
+    public float minimumRadius = 10f;
+    public float shrinkDuration = 300f;
+
+    public float damagePerSecond = 5f;
+
+    private float currentRadius;
+    private float elapsedTime;
+
+    public float CurrentRadius => currentRadius;
+
+    private void Start()
+    {
+        currentRadius = startingRadius;
+        UpdateZoneVisual();
+    }
+
+    private void Update()
+    {
+        elapsedTime += Time.deltaTime;
+
+        float progress = Mathf.Clamp01(
+            elapsedTime / shrinkDuration
+        );
+
+        currentRadius = Mathf.Lerp(
+            startingRadius,
+            minimumRadius,
+            progress
+        );
+
+        UpdateZoneVisual();
+    }
+
+    private void UpdateZoneVisual()
+    {
+        transform.localScale = new Vector3(
+            currentRadius * 2f,
+            0.1f,
+            currentRadius * 2f
+        );
+    }
+
+    public bool IsInsideZone(Vector3 position)
+    {
+        Vector2 playerPosition =
+            new Vector2(position.x, position.z);
+
+        Vector2 zonePosition =
+            new Vector2(transform.position.x,
+                        transform.position.z);
+
+        return Vector2.Distance(
+            playerPosition,
+            zonePosition
+        ) <= currentRadius;
+    }
+}
+LALKIYA_BATTLE_ROYALE/
+│
+├── Assets/
+│   ├── Scenes/
+│   │   ├── MainMenu.unity
+│   │   └── BattleMap.unity
+│   │
+│   ├── Scripts/
+│   │   ├── Player/
+│   │   │   ├── BRPlayerController.cs
+│   │   │   ├── BRMobileJoystick.cs
+│   │   │   ├── BRMobileLook.cs
+│   │   │   └── BRMobileControls.cs
+│   │   │
+│   │   ├── Game/
+│   │   │   ├── BRGameManager.cs
+│   │   │   ├── BRHealth.cs
+│   │   │   ├── BRSafeZone.cs
+│   │   │   └── BRMatchManager.cs
+│   │   │
+│   │   ├── Bots/
+│   │   │   └── BRBotAI.cs
+│   │   │
+│   │   └── UI/
+│   │       └── BRMenuManager.cs
+│   │
+│   └── Prefabs/
+│
+├── Packages/
+└── ProjectSettings/
