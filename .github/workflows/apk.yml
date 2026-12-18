@@ -18,66 +18,92 @@ jobs:
     steps:
       - name: Download project
         uses: actions/checkout@v4
+        with:
+          lfs: true
 
-      - name: Fix Godot CI Environment
+      - name: Setup Godot Android Environment
         shell: bash
         run: |
           set -e
 
-          echo "Setting up Godot templates and SDK"
+          export ANDROID_HOME=/usr/lib/android-sdk
+          export ANDROID_SDK_ROOT=/usr/lib/android-sdk
+          export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+          export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
 
           mkdir -p "$HOME/.config/godot"
           mkdir -p "$HOME/.local/share/godot/export_templates/4.3.stable"
 
-          if [ -d /root/.local/share/godot/export_templates/4.3.stable ]; then
-            cp -a /root/.local/share/godot/export_templates/4.3.stable/. \
-              "$HOME/.local/share/godot/export_templates/4.3.stable/"
-          fi
+          cp -a /root/.config/godot/. "$HOME/.config/godot/"
+          cp -a /root/.local/share/godot/export_templates/4.3.stable/. \
+            "$HOME/.local/share/godot/export_templates/4.3.stable/"
 
-          if [ -d /root/.config/godot ]; then
-            cp -a /root/.config/godot/. "$HOME/.config/godot/"
-          fi
+          cat > "$HOME/.config/godot/editor_settings-4.3.tres" <<'EOF'
+          [gd_resource type="EditorSettings" format=3]
 
-          chmod -R u+rwX "$GITHUB_WORKSPACE"
+          [resource]
+          export/android/java_sdk_path = "/usr/lib/jvm/java-17-openjdk-amd64"
+          export/android/android_sdk_path = "/usr/lib/android-sdk"
+          export/android/debug_keystore = "/root/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
 
-          mkdir -p "$GITHUB_WORKSPACE/.godot"
-          mkdir -p "$GITHUB_WORKSPACE/build"
+          sed -i 's/^          //' \
+            "$HOME/.config/godot/editor_settings-4.3.tres"
 
-          echo "Checking Android SDK"
-          test -d /usr/lib/android-sdk
-          test -d /usr/lib/jvm/java-17-openjdk-amd64
+          echo "Checking Android tools"
 
-          echo "Checking export templates"
+          java -version
+          godot --version
+
+          test -f /root/debug.keystore
           test -f "$HOME/.local/share/godot/export_templates/4.3.stable/android_debug.apk"
+          test -d "$ANDROID_HOME/build-tools/33.0.2"
+          test -f "$JAVA_HOME/bin/java"
 
-          echo "Environment ready"
+          echo "Android environment ready"
+
+      - name: Prepare Writable Project
+        shell: bash
+        run: |
+          set -e
+
+          mkdir -p /tmp/lalkiya-rush
+          cp -a "$GITHUB_WORKSPACE/." /tmp/lalkiya-rush/
+          chmod -R u+rwX /tmp/lalkiya-rush
+
+          test -f /tmp/lalkiya-rush/project.godot
+          test -f /tmp/lalkiya-rush/export_presets.cfg
+
+          mkdir -p /tmp/lalkiya-rush/build
 
       - name: Import Godot Project
         shell: bash
         run: |
           set -e
-
-          cd "$GITHUB_WORKSPACE"
+          cd /tmp/lalkiya-rush
 
           godot --headless --editor --path . --quit
 
-      - name: Build APK
+      - name: Build Android APK
         shell: bash
         run: |
           set -e
+          cd /tmp/lalkiya-rush
 
-          cd "$GITHUB_WORKSPACE"
-
-          godot --headless --path . \
+          godot --headless --verbose --path . \
             --export-debug "Android" \
-            "$GITHUB_WORKSPACE/build/LalkiyaRush.apk"
+            build/LalkiyaRush.apk
 
-          test -f build/LalkiyaRush.apk
+          test -s build/LalkiyaRush.apk
+
+          echo "APK BUILD SUCCESSFUL"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: LALKIYA-RUSH
-          path: build/LalkiyaRush.apk
+          path: /tmp/lalkiya-rush/build/LalkiyaRush.apk
           if-no-files-found: error
           
