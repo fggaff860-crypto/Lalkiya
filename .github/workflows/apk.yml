@@ -1,0 +1,54 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    container: barichello/godot-ci:4.3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip project
+        run: unzip -q LalkiyaRacing_Godot4_Prototype*.zip
+      - name: Export preset
+        run: |
+          cd LalkiyaRacing
+          cat > export_presets.cfg <<'EOF'
+          [preset.0]
+          name="Android"
+          platform="Android"
+          runnable=true
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path=""
+
+          [preset.0.options]
+          gradle_build/use_gradle_build=false
+          architectures/armeabi-v7a=false
+          architectures/arm64-v8a=true
+          architectures/x86=false
+          architectures/x86_64=false
+          version/code=1
+          version/name="1.0"
+          package/unique_name="com.lalkiya.racing"
+          package/name="LALKIYA RACING"
+          package/signed=true
+          screen/immersive_mode=true
+          EOF
+      - name: Build
+        run: |
+          mkdir -p ~/.config/godot build
+          keytool -keyalg RSA -genkeypair -alias androiddebugkey -keypass android -keystore debug.keystore -storepass android -dname "CN=Android Debug,O=Android,C=US" -validity 9999 -deststoretype pkcs12
+          for f in editor_settings-4.3.tres editor_settings-4.tres; do
+            echo 'export/android/android_sdk_path = "/usr/lib/android-sdk"' >> ~/.config/godot/$f
+            echo 'export/android/java_sdk_path = "/usr/lib/jvm/java-17-openjdk-amd64"' >> ~/.config/godot/$f
+          done
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PATH=$PWD/debug.keystore
+          export GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android
+          cd LalkiyaRacing
+          godot --headless --import || true
+          godot --headless --export-debug "Android" ../build/lalkiya.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lalkiya-apk
+          path: build/lalkiya.apk
