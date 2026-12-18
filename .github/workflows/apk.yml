@@ -29,17 +29,4 @@ jobs:
         with:
           name: LALKIYA-RUSH
           path: build/LalkiyaRush.apk
-          LALKIYA-RUSH/
-│
-├── project.godot
-├── export_presets.cfg
-│
-├── scripts/
-│   └── main.gd
-│
-├── assets/
-│   └── lalkiya_face.png
-│
-└── .github/
-    └── workflows/
-        └── apk.yml
+          
