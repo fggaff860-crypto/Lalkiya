@@ -1,10 +1,12 @@
-name: LALKIYA RUSH Build
+name: LALKIYA RUSH Complete Build
 
 on:
-  workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -13,24 +15,46 @@ jobs:
       image: barichello/godot-ci:4.3
 
     steps:
-      - name: Checkout project
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Find Godot project
+      - name: Find or Extract Godot Project
+        shell: bash
         run: |
-          if [ -f project.godot ]; then
-            echo "PROJECT_DIR=." >> "$GITHUB_ENV"
-          elif [ -f LalkiyaRacing/project.godot ]; then
-            echo "PROJECT_DIR=LalkiyaRacing" >> "$GITHUB_ENV"
-          else
-            echo "Godot project.godot not found"
+          set -e
+
+          PROJECT_FILE=$(find . -type f -name project.godot -not -path "./.git/*" | head -n 1)
+
+          if [ -z "$PROJECT_FILE" ]; then
+            mkdir -p _extracted
+
+            for archive in $(find . -maxdepth 3 -type f -name "*.zip"); do
+              echo "Checking $archive"
+              unzip -oq "$archive" -d _extracted || true
+            done
+
+            PROJECT_FILE=$(find _extracted -type f -name project.godot | head -n 1)
+          fi
+
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "ERROR: Godot project not found."
+            find . -maxdepth 4 -type f | head -100
             exit 1
           fi
 
-      - name: Create progression script
+          PROJECT_DIR="${PROJECT_FILE%/project.godot}"
+          [ "$PROJECT_DIR" = "$PROJECT_FILE" ] && PROJECT_DIR="."
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Found project: $PROJECT_FILE"
+
+      - name: Create Progression System
+        shell: bash
         run: |
+          set -e
           cd "$PROJECT_DIR"
           mkdir -p scripts
+
           cat > scripts/progression.gd <<'GDSCRIPT'
           extends Node
 
@@ -114,10 +138,14 @@ jobs:
                   return
 
               var m = missions[id]
+
               if m["done"]:
                   return
 
-              m["progress"] = mini(int(value), int(m["target"]))
+              m["progress"] = mini(
+                  int(value),
+                  int(m["target"])
+              )
 
               if m["progress"] >= m["target"]:
                   m["done"] = true
@@ -149,7 +177,10 @@ jobs:
               currency_updated.emit()
 
           func buy_item(id):
-              if not SHOP.has(id) or owned_items.get(id, false):
+              if not SHOP.has(id):
+                  return false
+
+              if owned_items.get(id, false):
                   return false
 
               var item = SHOP[id]
@@ -174,6 +205,7 @@ jobs:
           func equip_character(id):
               if not owned_items.get(id, false):
                   return false
+
               equipped_character = id
               save_data()
               return true
@@ -181,6 +213,7 @@ jobs:
           func equip_board(id):
               if id != "none" and not owned_items.get(id, false):
                   return false
+
               equipped_board = id
               save_data()
               return true
@@ -194,40 +227,121 @@ jobs:
               c.set_value("inventory", "character", equipped_character)
               c.set_value("inventory", "board", equipped_board)
               c.set_value("missions", "data", missions)
+
               var err = c.save(SAVE_PATH)
+
               if err != OK:
                   push_error("Progression save failed")
 
           func load_data():
               var c = ConfigFile.new()
+
               if c.load(SAVE_PATH) != OK:
                   return
 
               diamonds = int(c.get_value("wallet", "diamonds", 0))
               trophies = int(c.get_value("wallet", "trophies", 0))
               total_wins = int(c.get_value("wallet", "wins", 0))
-              owned_items = c.get_value("inventory", "owned", owned_items)
-              equipped_character = c.get_value("inventory", "character", "lalkiya_hero")
-              equipped_board = c.get_value("inventory", "board", "none")
-              missions = c.get_value("missions", "data", missions)
+
+              owned_items = c.get_value(
+                  "inventory", "owned", owned_items
+              )
+
+              equipped_character = str(c.get_value(
+                  "inventory", "character", "lalkiya_hero"
+              ))
+
+              equipped_board = str(c.get_value(
+                  "inventory", "board", "none"
+              ))
+
+              missions = c.get_value(
+                  "missions", "data", missions
+              )
           GDSCRIPT
 
-      - name: Register progression
+      - name: Register Progression Autoload
+        shell: bash
         run: |
-          cd "$PROJECT_DIR"
-          if ! grep -q 'Progression=' project.godot; then
-            sed -i '/^\[autoload\]/a Progression="*res://scripts/progression.gd"' project.godot
-          fi
+          python3 - <<'PY'
+          import os
 
-      - name: Import project
+          path = os.path.join(
+              os.environ["PROJECT_DIR"], "project.godot"
+          )
+
+          with open(path, "r") as f:
+              data = f.read()
+
+          line = 'Progression="*res://scripts/progression.gd"'
+
+          if line not in data:
+              if "[autoload]" in data:
+                  data = data.replace(
+                      "[autoload]",
+                      "[autoload]\n" + line,
+                      1
+                  )
+              else:
+                  data += "\n[autoload]\n" + line + "\n"
+
+          with open(path, "w") as f:
+              f.write(data)
+
+          print("Progression Autoload registered.")
+          PY
+
+      - name: Connect Game Logic
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+
+          path = os.path.join(
+              os.environ["PROJECT_DIR"], "scripts/main.gd"
+          )
+
+          if not os.path.isfile(path):
+              raise SystemExit("ERROR: scripts/main.gd missing")
+
+          with open(path, "r") as f:
+              data = f.read()
+
+          if "Progression.start_run()" not in data:
+              old = "\tcoins = 0\n\tdistance = 0.0"
+              new = old + "\n\tProgression.start_run()"
+              if old not in data:
+                  raise SystemExit("start_game integration point missing")
+              data = data.replace(old, new, 1)
+
+          if "Progression.update_run(distance, got)" not in data:
+              old = "\t\t\t\tvar got := world.collect_coins(player)"
+              new = old + "\n\t\t\t\tProgression.update_run(distance, got)"
+              if old not in data:
+                  raise SystemExit("coin collection integration point missing")
+              data = data.replace(old, new, 1)
+
+          if "Progression.finish_run(score)" not in data:
+              old = "\tSave.total_coins += coins\n\tSave.save_data()"
+              new = old + "\n\tProgression.finish_run(score)"
+              if old not in data:
+                  raise SystemExit("game over integration point missing")
+              data = data.replace(old, new, 1)
+
+          with open(path, "w") as f:
+              f.write(data)
+
+          print("Game progression connected.")
+          PY
+
+      - name: Import Godot Project
         run: |
           godot --headless --editor --path "$PROJECT_DIR" --import
 
-      - name: Upload project source
+      - name: Upload Updated Project
         uses: actions/upload-artifact@v4
         with:
-          name: lalkiya-rush-source
-          path: |
-            ${{ env.PROJECT_DIR }}/
+          name: LALKIYA-RUSH-UPDATED-SOURCE
+          path: ${{ env.PROJECT_DIR }}/
           if-no-files-found: error
           
