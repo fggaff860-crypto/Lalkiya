@@ -1,10 +1,10 @@
 extends Node
 
-const SAVE_PATH := "user://lalkiya_progression.cfg"
-
 signal mission_updated
 signal currency_updated
 signal item_purchased
+
+const SAVE_PATH := "user://lalkiya_progression.cfg"
 
 var diamonds: int = 0
 var trophies: int = 0
@@ -13,17 +13,17 @@ var total_wins: int = 0
 var equipped_character := "lalkiya_hero"
 var equipped_board := "none"
 
-var owned_items := {
+var owned_items: Dictionary = {
     "lalkiya_hero": true,
     "female_runner": false,
     "anime_sorcerer": false,
     "blue_skyboard": false
 }
 
-var run_distance := 0.0
-var run_coins := 0
+var run_distance: float = 0.0
+var run_coins: int = 0
 
-var missions := {
+var missions: Dictionary = {
     "distance_500": {
         "title": "Run 500 Metres",
         "target": 500,
@@ -47,7 +47,7 @@ var missions := {
     }
 }
 
-const SHOP := {
+const SHOP: Dictionary = {
     "female_runner": {
         "name": "Female Runner",
         "price": 1000,
@@ -65,83 +65,106 @@ const SHOP := {
     }
 }
 
+
 func _ready() -> void:
     load_data()
+
 
 func start_run() -> void:
     run_distance = 0.0
     run_coins = 0
 
+
 func update_run(distance: float, collected: int) -> void:
     run_distance = maxf(run_distance, distance)
     run_coins += collected
 
-    _update_mission("distance_500", run_distance)
-    _update_mission("collect_100", run_coins)
-    _update_mission("distance_2000", run_distance)
+    update_mission("distance_500", run_distance)
+    update_mission("collect_100", run_coins)
+    update_mission("distance_2000", run_distance)
 
-func _update_mission(id: String, value: float) -> void:
-    var m: Dictionary = missions[id]
 
-    if m.done:
+func update_mission(id: String, value: float) -> void:
+    if not missions.has(id):
         return
 
-    m.progress = mini(int(value), m.target)
+    var mission: Dictionary = missions[id]
 
-    if m.progress >= m.target:
-        m.done = true
-        Save.total_coins += int(m.reward)
+    if bool(mission["done"]):
+        return
+
+    mission["progress"] = mini(
+        int(value),
+        int(mission["target"])
+    )
+
+    if int(mission["progress"]) >= int(mission["target"]):
+        mission["done"] = true
+        Save.total_coins += int(mission["reward"])
+        Save.save_data()
         currency_updated.emit()
 
-    missions[id] = m
-    mission_updated.emit()
+    missions[id] = mission
     save_data()
+    mission_updated.emit()
+
 
 func finish_run(score: int) -> void:
-    var reward := 0
+    var reward: int = 0
 
-    if score >= 1000:
-        reward = 50
-    if score >= 5000:
-        reward = 150
     if score >= 10000:
         reward = 300
+    elif score >= 5000:
+        reward = 150
+    elif score >= 1000:
+        reward = 50
 
     if reward > 0:
         Save.total_coins += reward
         trophies += 1
         total_wins += 1
 
+    Save.save_data()
     save_data()
     currency_updated.emit()
+
 
 func buy_item(id: String) -> bool:
     if not SHOP.has(id):
         return false
 
-    if owned_items.get(id, false):
+    if bool(owned_items.get(id, false)):
         return false
 
     var item: Dictionary = SHOP[id]
-    var price: int = item.price
+    var price: int = int(item["price"])
+    var currency: String = str(item["currency"])
 
-    if item.currency == "coins":
+    if currency == "coins":
         if Save.total_coins < price:
             return false
+
         Save.total_coins -= price
-    else:
+
+    elif currency == "diamonds":
         if diamonds < price:
             return false
+
         diamonds -= price
+
+    else:
+        return false
 
     owned_items[id] = true
 
-    save_data()
     Save.save_data()
+    save_data()
 
     item_purchased.emit()
     currency_updated.emit()
+
     return true
+
 
 func equip_character(id: String) -> bool:
     if not owned_items.get(id, false):
@@ -151,6 +174,7 @@ func equip_character(id: String) -> bool:
     save_data()
     return true
 
+
 func equip_board(id: String) -> bool:
     if id != "none" and not owned_items.get(id, false):
         return false
@@ -159,41 +183,70 @@ func equip_board(id: String) -> bool:
     save_data()
     return true
 
-func save_data() -> void:
-    var cfg := ConfigFile.new()
 
-    cfg.set_value("wallet", "diamonds", diamonds)
-    cfg.set_value("wallet", "trophies", trophies)
-    cfg.set_value("wallet", "wins", total_wins)
-
-    cfg.set_value("inventory", "owned", owned_items)
-    cfg.set_value("inventory", "character", equipped_character)
-    cfg.set_value("inventory", "board", equipped_board)
-
-    cfg.set_value("missions", "data", missions)
-    cfg.save(SAVE_PATH)
-
-func load_data() -> void:
-    var cfg := ConfigFile.new()
-
-    if cfg.load(SAVE_PATH) != OK:
+func add_test_diamonds(amount: int) -> void:
+    if amount <= 0:
         return
 
-    diamonds = int(cfg.get_value("wallet", "diamonds", 0))
-    trophies = int(cfg.get_value("wallet", "trophies", 0))
-    total_wins = int(cfg.get_value("wallet", "wins", 0))
+    diamonds += amount
+    save_data()
+    currency_updated.emit()
 
-    owned_items = cfg.get_value(
-        "inventory", "owned", owned_items
+
+func get_mission(id: String) -> Dictionary:
+    return missions.get(id, {})
+
+
+func save_data() -> void:
+    var config := ConfigFile.new()
+
+    config.set_value("wallet", "diamonds", diamonds)
+    config.set_value("wallet", "trophies", trophies)
+    config.set_value("wallet", "wins", total_wins)
+
+    config.set_value("inventory", "owned", owned_items)
+    config.set_value("inventory", "character", equipped_character)
+    config.set_value("inventory", "board", equipped_board)
+
+    config.set_value("missions", "data", missions)
+
+    var error := config.save(SAVE_PATH)
+
+    if error != OK:
+        push_error("LALKIYA progression save failed: " + str(error))
+
+
+func load_data() -> void:
+    var config := ConfigFile.new()
+
+    if config.load(SAVE_PATH) != OK:
+        return
+
+    diamonds = int(config.get_value("wallet", "diamonds", 0))
+    trophies = int(config.get_value("wallet", "trophies", 0))
+    total_wins = int(config.get_value("wallet", "wins", 0))
+
+    owned_items = config.get_value(
+        "inventory",
+        "owned",
+        owned_items
     )
 
-    equipped_character = cfg.get_value(
-        "inventory", "character", "lalkiya_hero"
-    )
+    equipped_character = str(config.get_value(
+        "inventory",
+        "character",
+        "lalkiya_hero"
+    ))
 
-    equipped_board = cfg.get_value(
-        "inventory", "board", "none"
-    )
+    equipped_board = str(config.get_value(
+        "inventory",
+        "board",
+        "none"
+    ))
 
-    missions = cfg.get_value("missions", "data", missions)
+    missions = config.get_value(
+        "missions",
+        "data",
+        missions
+    )
     
