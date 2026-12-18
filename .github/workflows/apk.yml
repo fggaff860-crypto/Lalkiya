@@ -1,4 +1,4 @@
-name: LALKIYA RUSH Complete Build
+name: LALKIYA RUSH Android APK Build
 
 on:
   push:
@@ -10,36 +10,24 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build LALKIYA RUSH
+  android:
+    name: Build Android APK
     runs-on: ubuntu-latest
 
     container:
       image: barichello/godot-ci:4.3
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout Project
         uses: actions/checkout@v4
 
-      - name: Install Python 3
-        shell: bash
-        run: |
-          set -e
-
-          if ! command -v python3 >/dev/null 2>&1; then
-            apt-get update
-            apt-get install -y python3
-          fi
-
-          python3 --version
-
-      - name: Find or Extract Godot Project
+      - name: Find Godot Project
         shell: bash
         run: |
           set -e
 
           PROJECT_FILE=$(find . -type f \
-            -name "project.godot" \
+            -name project.godot \
             -not -path "./.git/*" \
             -not -path "./_extracted/*" \
             -print -quit)
@@ -48,18 +36,15 @@ jobs:
             mkdir -p _extracted
 
             while IFS= read -r archive; do
-              echo "Extracting: $archive"
               unzip -oq "$archive" -d _extracted
-            done < <(find . -maxdepth 3 -type f -name "*.zip" \
-              -not -path "./_extracted/*")
+            done < <(find . -maxdepth 3 -type f -name "*.zip")
 
             PROJECT_FILE=$(find _extracted -type f \
-              -name "project.godot" -print -quit)
+              -name project.godot -print -quit)
           fi
 
           if [ -z "$PROJECT_FILE" ]; then
             echo "ERROR: project.godot not found"
-            find . -maxdepth 4 -type f | head -100
             exit 1
           fi
 
@@ -71,329 +56,107 @@ jobs:
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Godot project found: $PROJECT_FILE"
+          echo "Project found: $PROJECT_FILE"
 
-      - name: Create Progression System
+      - name: Check Android Export Preset
         shell: bash
         run: |
           set -e
 
-          mkdir -p "$PROJECT_DIR/scripts"
+          if [ ! -f "$PROJECT_DIR/export_presets.cfg" ]; then
+            echo "ERROR: export_presets.cfg missing"
+            echo "Create an Android export preset in Godot."
+            exit 1
+          fi
 
-          cat > "$PROJECT_DIR/scripts/progression.gd" <<'GDSCRIPT'
-          extends Node
+          if ! grep -q 'name="Android"' \
+            "$PROJECT_DIR/export_presets.cfg"; then
+            echo "ERROR: Export preset must be named Android"
+            exit 1
+          fi
 
-          signal mission_updated
-          signal currency_updated
-          signal item_purchased
+          echo "Android preset found."
 
-          const SAVE_PATH = "user://lalkiya_progression.cfg"
-
-          var coins: int = 0
-          var diamonds: int = 0
-          var trophies: int = 0
-          var total_wins: int = 0
-
-          var run_distance: float = 0.0
-          var run_coins: int = 0
-
-          var equipped_character: String = "lalkiya_hero"
-          var equipped_board: String = "none"
-
-          var owned_items: Dictionary = {
-              "lalkiya_hero": true,
-              "female_runner": false,
-              "anime_sorcerer": false,
-              "blue_skyboard": false
-          }
-
-          var missions: Dictionary = {
-              "distance_500": {
-                  "title": "Run 500 Metres",
-                  "target": 500,
-                  "progress": 0,
-                  "reward": 100,
-                  "done": false
-              },
-              "collect_100": {
-                  "title": "Collect 100 Coins",
-                  "target": 100,
-                  "progress": 0,
-                  "reward": 150,
-                  "done": false
-              },
-              "distance_2000": {
-                  "title": "Run 2000 Metres",
-                  "target": 2000,
-                  "progress": 0,
-                  "reward": 300,
-                  "done": false
-              }
-          }
-
-          const SHOP: Dictionary = {
-              "female_runner": {
-                  "name": "Female Runner",
-                  "price": 1000,
-                  "currency": "coins"
-              },
-              "anime_sorcerer": {
-                  "name": "Anime Sorcerer",
-                  "price": 500,
-                  "currency": "diamonds"
-              },
-              "blue_skyboard": {
-                  "name": "Blue Skyboard",
-                  "price": 750,
-                  "currency": "diamonds"
-              }
-          }
-
-          func _ready() -> void:
-              load_data()
-
-          func start_run() -> void:
-              run_distance = 0.0
-              run_coins = 0
-
-          func update_run(distance: float, collected: int) -> void:
-              run_distance = maxf(run_distance, distance)
-              run_coins += collected
-
-              update_mission("distance_500", int(run_distance))
-              update_mission("collect_100", run_coins)
-              update_mission("distance_2000", int(run_distance))
-
-          func update_mission(id: String, value: int) -> void:
-              if not missions.has(id):
-                  return
-
-              var mission: Dictionary = missions[id]
-
-              if mission["done"]:
-                  return
-
-              mission["progress"] = mini(
-                  value,
-                  int(mission["target"])
-              )
-
-              if mission["progress"] >= mission["target"]:
-                  mission["done"] = true
-                  coins += int(mission["reward"])
-                  currency_updated.emit()
-
-              missions[id] = mission
-              save_data()
-              mission_updated.emit()
-
-          func finish_run(score: int) -> void:
-              var reward: int = 0
-
-              if score >= 10000:
-                  reward = 300
-              elif score >= 5000:
-                  reward = 150
-              elif score >= 1000:
-                  reward = 50
-
-              if reward > 0:
-                  coins += reward
-                  trophies += 1
-                  total_wins += 1
-
-              save_data()
-              currency_updated.emit()
-
-          func buy_item(id: String) -> bool:
-              if not SHOP.has(id):
-                  return false
-
-              if owned_items.get(id, false):
-                  return false
-
-              var item: Dictionary = SHOP[id]
-              var price: int = int(item["price"])
-
-              if item["currency"] == "coins":
-                  if coins < price:
-                      return false
-                  coins -= price
-              else:
-                  if diamonds < price:
-                      return false
-                  diamonds -= price
-
-              owned_items[id] = true
-              save_data()
-              item_purchased.emit()
-              currency_updated.emit()
-
-              return true
-
-          func equip_character(id: String) -> bool:
-              if not owned_items.get(id, false):
-                  return false
-
-              equipped_character = id
-              save_data()
-              return true
-
-          func equip_board(id: String) -> bool:
-              if id != "none" and not owned_items.get(id, false):
-                  return false
-
-              equipped_board = id
-              save_data()
-              return true
-
-          func add_diamonds(amount: int) -> void:
-              if amount <= 0:
-                  return
-
-              diamonds += amount
-              save_data()
-              currency_updated.emit()
-
-          func save_data() -> void:
-              var config := ConfigFile.new()
-
-              config.set_value("wallet", "coins", coins)
-              config.set_value("wallet", "diamonds", diamonds)
-              config.set_value("wallet", "trophies", trophies)
-              config.set_value("wallet", "wins", total_wins)
-
-              config.set_value(
-                  "inventory", "owned", owned_items
-              )
-              config.set_value(
-                  "inventory", "character", equipped_character
-              )
-              config.set_value(
-                  "inventory", "board", equipped_board
-              )
-
-              config.set_value("missions", "data", missions)
-
-              var error := config.save(SAVE_PATH)
-
-              if error != OK:
-                  push_error("Progression save failed")
-
-          func load_data() -> void:
-              var config := ConfigFile.new()
-
-              if config.load(SAVE_PATH) != OK:
-                  return
-
-              coins = int(config.get_value("wallet", "coins", 0))
-              diamonds = int(config.get_value("wallet", "diamonds", 0))
-              trophies = int(config.get_value("wallet", "trophies", 0))
-              total_wins = int(config.get_value("wallet", "wins", 0))
-
-              owned_items = config.get_value(
-                  "inventory", "owned", owned_items
-              )
-
-              equipped_character = str(config.get_value(
-                  "inventory", "character", "lalkiya_hero"
-              ))
-
-              equipped_board = str(config.get_value(
-                  "inventory", "board", "none"
-              ))
-
-              missions = config.get_value(
-                  "missions", "data", missions
-              )
-          GDSCRIPT
-
-      - name: Register Progression Autoload
+      - name: Configure Android SDK
         shell: bash
         run: |
           set -e
 
-          python3 - <<'PY'
-          import os
+          export ANDROID_HOME=/usr/lib/android-sdk
+          export ANDROID_SDK_ROOT=/usr/lib/android-sdk
 
-          project_dir = os.environ["PROJECT_DIR"]
-          path = os.path.join(project_dir, "project.godot")
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
 
-          with open(path, "r", encoding="utf-8") as file:
-              data = file.read()
+          if [ ! -d "$ANDROID_HOME" ]; then
+            echo "ERROR: Android SDK not found in container"
+            exit 1
+          fi
 
-          entry = 'Progression="*res://scripts/progression.gd"'
+          mkdir -p /root/.android
 
-          if entry not in data:
-              if "[autoload]" in data:
-                  data = data.replace(
-                      "[autoload]",
-                      "[autoload]\n" + entry,
-                      1
-                  )
-              else:
-                  data += "\n[autoload]\n" + entry + "\n"
+          if [ ! -f /root/.android/debug.keystore ]; then
+            keytool -genkeypair \
+              -v \
+              -keystore /root/.android/debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
 
-          with open(path, "w", encoding="utf-8") as file:
-              file.write(data)
-
-          print("Progression Autoload registered successfully.")
-          PY
-
-      - name: Verify Godot Project
-        shell: bash
-        run: |
-          set -e
-
-          test -f "$PROJECT_DIR/project.godot"
-          test -f "$PROJECT_DIR/scripts/progression.gd"
-
-          godot --version
-
-          echo "Project files verified."
+          echo "Android SDK ready."
 
       - name: Import Godot Project
         shell: bash
         run: |
           set -e
 
+          godot --version
+
           godot --headless --editor \
             --path "$PROJECT_DIR" \
             --import
 
-          echo "Godot import completed."
+          echo "Project imported."
 
-      - name: Validate Project
+      - name: Build Android APK
         shell: bash
         run: |
           set -e
+
+          mkdir -p "$GITHUB_WORKSPACE/build"
 
           godot --headless \
             --path "$PROJECT_DIR" \
-            --quit
+            --export-debug \
+            "Android" \
+            "$GITHUB_WORKSPACE/build/LALKIYA-RUSH.apk"
 
-          echo "Godot validation completed."
+          if [ ! -s "$GITHUB_WORKSPACE/build/LALKIYA-RUSH.apk" ]; then
+            echo "ERROR: APK was not generated"
+            exit 1
+          fi
 
-      - name: Package Updated Project
+          echo "APK BUILD SUCCESSFUL"
+
+      - name: Verify APK
         shell: bash
         run: |
           set -e
 
-          mkdir -p build
+          ls -lh "$GITHUB_WORKSPACE/build/LALKIYA-RUSH.apk"
 
-          cd "$PROJECT_DIR"
+          file "$GITHUB_WORKSPACE/build/LALKIYA-RUSH.apk"
 
-          zip -qr "$GITHUB_WORKSPACE/build/LALKIYA-RUSH-SOURCE.zip" . \
-            -x ".git/*" \
-            -x ".godot/*"
-
-          echo "Source package created."
-
-      - name: Upload Updated Project
+      - name: Upload Final APK
         uses: actions/upload-artifact@v4
         with:
-          name: LALKIYA-RUSH-UPDATED-SOURCE
-          path: build/LALKIYA-RUSH-SOURCE.zip
+          name: LALKIYA-RUSH-ANDROID-APK
+          path: build/LALKIYA-RUSH.apk
           if-no-files-found: error
           retention-days: 14
           
