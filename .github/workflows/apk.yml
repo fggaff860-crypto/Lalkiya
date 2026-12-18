@@ -19,14 +19,46 @@ jobs:
       - name: Download project
         uses: actions/checkout@v4
 
+      - name: Prepare Writable Project
+        run: |
+          set -e
+
+          mkdir -p /tmp/lalkiya-rush
+          cp -a "$GITHUB_WORKSPACE/." /tmp/lalkiya-rush/
+          chmod -R u+rwX /tmp/lalkiya-rush
+
+      - name: Import Godot Project
+        run: |
+          set -e
+          cd /tmp/lalkiya-rush
+
+          godot --headless --editor --path . --quit
+
+      - name: Check Export Preset
+        run: |
+          set -e
+          cd /tmp/lalkiya-rush
+
+          if [ ! -f export_presets.cfg ]; then
+            echo "ERROR: export_presets.cfg missing!"
+            exit 1
+          fi
+
+          mkdir -p build
+
       - name: Build APK
         run: |
-          mkdir -p build
-          godot --headless --path . --export-debug "Android" build/LalkiyaRush.apk
+          set -e
+          cd /tmp/lalkiya-rush
+
+          godot --headless --path . \
+            --export-debug "Android" \
+            build/LalkiyaRush.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: LALKIYA-RUSH
-          path: build/LalkiyaRush.apk
+          path: /tmp/lalkiya-rush/build/LalkiyaRush.apk
+          if-no-files-found: error
           
