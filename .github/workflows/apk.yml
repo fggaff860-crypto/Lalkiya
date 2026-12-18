@@ -23,7 +23,20 @@ jobs:
       - name: Find project folder
         run: |
           PF=$(find . -name project.godot -not -path "*/.godot/*" | head -1)
-          if [ -z "$PF" ]; then echo "project.godot nahi mili"; exit 1; fi
+          if [ -z "$PF" ]; then
+            Z=$(find . -maxdepth 3 -iname "*.zip" -not -path "./.git/*" | head -1)
+            if [ -n "$Z" ]; then
+              echo "Zip mila: $Z, extract kar raha hu"
+              mkdir -p unpacked
+              unzip -q "$Z" -d unpacked
+              PF=$(find unpacked -name project.godot | head -1)
+            fi
+          fi
+          if [ -z "$PF" ]; then
+            echo "project.godot nahi mili. Repo ki files ye hain:"
+            find . -not -path "./.git/*" | head -50
+            exit 1
+          fi
           echo "PROJECT_DIR=$(dirname "$PF")" >> $GITHUB_ENV
           echo "Project folder: $(dirname "$PF")"
 
