@@ -1,250 +1,233 @@
-extends Node
-
-signal mission_updated
-signal currency_updated
-signal item_purchased
-
-const SAVE_PATH := "user://lalkiya_progression.cfg"
-var trophies: int = 0
-var total_wins: int = 0
-
-var equipped_character := "lalkiya_hero"
-var equipped_board := "none"
-
-var owned_items: Dictionary = {
-    "lalkiya_hero": true,
-    "female_runner": false,
-    "anime_sorcerer": false,
-    "blue_skyboard": false
-}
-
-var run_distance: float = 0.0
-var run_coins: int = 0
-
-var missions: Dictionary = {
-    "distance_500": {
-        "title": "Run 500 Metres",
-        "target": 500,
-        "progress": 0,
-        "reward": 100,
-        "done": false
-    },
-    "collect_100": {
-        "title": "Collect 100 Coins",
-        "target": 100,
-        "progress": 0,
-        "reward": 150,
-        "done": false
-    },
-    "distance_2000": {
-        "title": "Run 2000 Metres",
-        "target": 2000,
-        "progress": 0,
-        "reward": 300,
-        "done": false
-    }
-}
-
-const SHOP: Dictionary = {
-    "female_runner": {
-        "name": "Female Runner",
-        "price": 1000,
-        "currency": "coins"
-    },
-    "anime_sorcerer": {
-        "name": "Anime Sorcerer",
-        "price": 500,
-        "currency": "diamonds"
-    },
-    "blue_skyboard": {
-        "name": "Blue Skyboard",
-        "price": 750,
-        "currency": "diamonds"
-    }
-}
-
-
-func _ready() -> void:
-    load_data()
-
-
-func start_run() -> void:
-    run_distance = 0.0
-    run_coins = 0
-
-
-func update_run(distance: float, collected: int) -> void:
-    run_distance = maxf(run_distance, distance)
-    run_coins += collected
-
-    update_mission("distance_500", run_distance)
-    update_mission("collect_100", run_coins)
-    update_mission("distance_2000", run_distance)
-
-
-func update_mission(id: String, value: float) -> void:
-    if not missions.has(id):
-        return
-
-    var mission: Dictionary = missions[id]
-
-    if bool(mission["done"]):
-        return
-
-    mission["progress"] = mini(
-        int(value),
-        int(mission["target"])
-    )
-
-    if int(mission["progress"]) >= int(mission["target"]):
-        mission["done"] = true
-        Save.total_coins += int(mission["reward"])
-        Save.save_data()
-        currency_updated.emit()
-
-    missions[id] = mission
-    save_data()
-    mission_updated.emit()
-
-
-func finish_run(score: int) -> void:
-    var reward: int = 0
-
-    if score >= 10000:
-        reward = 300
-    elif score >= 5000:
-        reward = 150
-    elif score >= 1000:
-        reward = 50
-
-    if reward > 0:
-        Save.total_coins += reward
-        trophies += 1
-        total_wins += 1
-
-    Save.save_data()
-    save_data()
-    currency_updated.emit()
-
-
-func buy_item(id: String) -> bool:
-    if not SHOP.has(id):
-        return false
-
-    if bool(owned_items.get(id, false)):
-        return false
-
-    var item: Dictionary = SHOP[id]
-    var price: int = int(item["price"])
-    var currency: String = str(item["currency"])
-
-    if currency == "coins":
-        if Save.total_coins < price:
-            return false
-
-        Save.total_coins -= price
-
-    elif currency == "diamonds":
-        if diamonds < price:
-            return false
-
-        diamonds -= price
-
-    else:
-        return false
-
-    owned_items[id] = true
-
-    Save.save_data()
-    save_data()
-
-    item_purchased.emit()
-    currency_updated.emit()
-
-    return true
-
-
-func equip_character(id: String) -> bool:
-    if not owned_items.get(id, false):
-        return false
-
-    equipped_character = id
-    save_data()
-    return true
-
-
-func equip_board(id: String) -> bool:
-    if id != "none" and not owned_items.get(id, false):
-        return false
-
-    equipped_board = id
-    save_data()
-    return true
-
-
-func add_test_diamonds(amount: int) -> void:
-    if amount <= 0:
-        return
-
-    diamonds += amount
-    save_data()
-    currency_updated.emit()
-
-
-func get_mission(id: String) -> Dictionary:
-    return missions.get(id, {})
-
-
-func save_data() -> void:
-    var config := ConfigFile.new()
-
-    config.set_value("wallet", "diamonds", diamonds)
-    config.set_value("wallet", "trophies", trophies)
-    config.set_value("wallet", "wins", total_wins)
-
-    config.set_value("inventory", "owned", owned_items)
-    config.set_value("inventory", "character", equipped_character)
-    config.set_value("inventory", "board", equipped_board)
-
-    config.set_value("missions", "data", missions)
-
-    var error := config.save(SAVE_PATH)
-
-    if error != OK:
-        push_error("LALKIYA progression save failed: " + str(error))
-
-
-func load_data() -> void:
-    var config := ConfigFile.new()
-
-    if config.load(SAVE_PATH) != OK:
-        return
-
-    diamonds = int(config.get_value("wallet", "diamonds", 0))
-    trophies = int(config.get_value("wallet", "trophies", 0))
-    total_wins = int(config.get_value("wallet", "wins", 0))
-
-    owned_items = config.get_value(
-        "inventory",
-        "owned",
-        owned_items
-    )
-
-    equipped_character = str(config.get_value(
-        "inventory",
-        "character",
-        "lalkiya_hero"
-    ))
-
-    equipped_board = str(config.get_value(
-        "inventory",
-        "board",
-        "none"
-    ))
-
-    missions = config.get_value(
-        "missions",
-        "data",
-        missions
-    )
-    
+name: LALKIYA RUSH Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: barichello/godot-ci:4.3
+
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Find Godot project
+        run: |
+          if [ -f project.godot ]; then
+            echo "PROJECT_DIR=." >> "$GITHUB_ENV"
+          elif [ -f LalkiyaRacing/project.godot ]; then
+            echo "PROJECT_DIR=LalkiyaRacing" >> "$GITHUB_ENV"
+          else
+            echo "Godot project.godot not found"
+            exit 1
+          fi
+
+      - name: Create progression script
+        run: |
+          cd "$PROJECT_DIR"
+          mkdir -p scripts
+          cat > scripts/progression.gd <<'GDSCRIPT'
+          extends Node
+
+          signal mission_updated
+          signal currency_updated
+          signal item_purchased
+
+          const SAVE_PATH = "user://lalkiya_progression.cfg"
+
+          var diamonds = 0
+          var trophies = 0
+          var total_wins = 0
+          var run_distance = 0.0
+          var run_coins = 0
+
+          var equipped_character = "lalkiya_hero"
+          var equipped_board = "none"
+
+          var owned_items = {
+              "lalkiya_hero": true,
+              "female_runner": false,
+              "anime_sorcerer": false,
+              "blue_skyboard": false
+          }
+
+          var missions = {
+              "distance_500": {
+                  "title": "Run 500 Metres",
+                  "target": 500,
+                  "progress": 0,
+                  "reward": 100,
+                  "done": false
+              },
+              "collect_100": {
+                  "title": "Collect 100 Coins",
+                  "target": 100,
+                  "progress": 0,
+                  "reward": 150,
+                  "done": false
+              },
+              "distance_2000": {
+                  "title": "Run 2000 Metres",
+                  "target": 2000,
+                  "progress": 0,
+                  "reward": 300,
+                  "done": false
+              }
+          }
+
+          const SHOP = {
+              "female_runner": {
+                  "price": 1000,
+                  "currency": "coins"
+              },
+              "anime_sorcerer": {
+                  "price": 500,
+                  "currency": "diamonds"
+              },
+              "blue_skyboard": {
+                  "price": 750,
+                  "currency": "diamonds"
+              }
+          }
+
+          func _ready():
+              load_data()
+
+          func start_run():
+              run_distance = 0.0
+              run_coins = 0
+
+          func update_run(distance, collected):
+              run_distance = maxf(run_distance, float(distance))
+              run_coins += int(collected)
+              update_mission("distance_500", run_distance)
+              update_mission("collect_100", run_coins)
+              update_mission("distance_2000", run_distance)
+
+          func update_mission(id, value):
+              if not missions.has(id):
+                  return
+
+              var m = missions[id]
+              if m["done"]:
+                  return
+
+              m["progress"] = mini(int(value), int(m["target"]))
+
+              if m["progress"] >= m["target"]:
+                  m["done"] = true
+                  Save.total_coins += int(m["reward"])
+                  Save.save_data()
+                  currency_updated.emit()
+
+              missions[id] = m
+              save_data()
+              mission_updated.emit()
+
+          func finish_run(score):
+              var reward = 0
+
+              if score >= 10000:
+                  reward = 300
+              elif score >= 5000:
+                  reward = 150
+              elif score >= 1000:
+                  reward = 50
+
+              if reward > 0:
+                  Save.total_coins += reward
+                  trophies += 1
+                  total_wins += 1
+
+              Save.save_data()
+              save_data()
+              currency_updated.emit()
+
+          func buy_item(id):
+              if not SHOP.has(id) or owned_items.get(id, false):
+                  return false
+
+              var item = SHOP[id]
+              var price = int(item["price"])
+
+              if item["currency"] == "coins":
+                  if Save.total_coins < price:
+                      return false
+                  Save.total_coins -= price
+                  Save.save_data()
+              else:
+                  if diamonds < price:
+                      return false
+                  diamonds -= price
+
+              owned_items[id] = true
+              save_data()
+              item_purchased.emit()
+              currency_updated.emit()
+              return true
+
+          func equip_character(id):
+              if not owned_items.get(id, false):
+                  return false
+              equipped_character = id
+              save_data()
+              return true
+
+          func equip_board(id):
+              if id != "none" and not owned_items.get(id, false):
+                  return false
+              equipped_board = id
+              save_data()
+              return true
+
+          func save_data():
+              var c = ConfigFile.new()
+              c.set_value("wallet", "diamonds", diamonds)
+              c.set_value("wallet", "trophies", trophies)
+              c.set_value("wallet", "wins", total_wins)
+              c.set_value("inventory", "owned", owned_items)
+              c.set_value("inventory", "character", equipped_character)
+              c.set_value("inventory", "board", equipped_board)
+              c.set_value("missions", "data", missions)
+              var err = c.save(SAVE_PATH)
+              if err != OK:
+                  push_error("Progression save failed")
+
+          func load_data():
+              var c = ConfigFile.new()
+              if c.load(SAVE_PATH) != OK:
+                  return
+
+              diamonds = int(c.get_value("wallet", "diamonds", 0))
+              trophies = int(c.get_value("wallet", "trophies", 0))
+              total_wins = int(c.get_value("wallet", "wins", 0))
+              owned_items = c.get_value("inventory", "owned", owned_items)
+              equipped_character = c.get_value("inventory", "character", "lalkiya_hero")
+              equipped_board = c.get_value("inventory", "board", "none")
+              missions = c.get_value("missions", "data", missions)
+          GDSCRIPT
+
+      - name: Register progression
+        run: |
+          cd "$PROJECT_DIR"
+          if ! grep -q 'Progression=' project.godot; then
+            sed -i '/^\[autoload\]/a Progression="*res://scripts/progression.gd"' project.godot
+          fi
+
+      - name: Import project
+        run: |
+          godot --headless --editor --path "$PROJECT_DIR" --import
+
+      - name: Upload project source
+        uses: actions/upload-artifact@v4
+        with:
+          name: lalkiya-rush-source
+          path: |
+            ${{ env.PROJECT_DIR }}/
+          if-no-files-found: error
+          
