@@ -20,6 +20,13 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Find project folder
+        run: |
+          PF=$(find . -name project.godot -not -path "*/.godot/*" | head -1)
+          if [ -z "$PF" ]; then echo "project.godot nahi mili"; exit 1; fi
+          echo "PROJECT_DIR=$(dirname "$PF")" >> $GITHUB_ENV
+          echo "Project folder: $(dirname "$PF")"
+
       - name: Install Android SDK parts
         run: |
           SDKM=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
@@ -54,14 +61,54 @@ jobs:
           export/android/debug_keystore_pass = "android"
           EOS
 
+      - name: Create export preset
+        run: |
+          cd "$PROJECT_DIR"
+          cat > export_presets.cfg <<'EOP'
+          [preset.0]
+
+          name="Android"
+          platform="Android"
+          runnable=true
+          advanced_options=false
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter="tools/*, README.md"
+          export_path=""
+          encryption_include_filters=""
+          encryption_exclude_filters=""
+          encrypt_pck=false
+          encrypt_directory=false
+
+          [preset.0.options]
+
+          gradle_build/use_gradle_build=false
+          architectures/armeabi-v7a=false
+          architectures/arm64-v8a=true
+          architectures/x86=false
+          architectures/x86_64=false
+          version/code=2
+          version/name="1.1"
+          package/unique_name="com.lalkiya.racing"
+          package/name="LALKIYA RACING"
+          package/signed=true
+          screen/immersive_mode=true
+          EOP
+          cat export_presets.cfg
+
       - name: Import project
-        run: godot --headless --import || true
+        run: |
+          cd "$PROJECT_DIR"
+          godot --headless --import || true
 
       - name: Export APK
         run: |
-          mkdir -p build
-          godot --headless --export-debug "Android" build/LALKIYA-RACING.apk
-          ls -la build
+          mkdir -p "$GITHUB_WORKSPACE/build"
+          cd "$PROJECT_DIR"
+          godot --headless --export-debug "Android" "$GITHUB_WORKSPACE/build/LALKIYA-RACING.apk"
+          ls -la "$GITHUB_WORKSPACE/build"
 
       - uses: actions/upload-artifact@v4
         with:
