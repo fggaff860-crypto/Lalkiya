@@ -1,162 +1,534 @@
-name: LALKIYA RUSH Android APK Build
+extends Node3D
 
-on:
-  push:
-    branches:
-      - main
-  workflow_dispatch:
+const SAVE_PATH = "user://lalkiya_save.cfg"
+const LANE_WIDTH = 2.5
+const PLAYER_Z = 3.0
+const FACE_PATH = "res://assets/lalkiya_face.png"
 
-permissions:
-  contents: read
+var rng = RandomNumberGenerator.new()
+var player: Node3D
+var camera_3d: Camera3D
+var ui: CanvasLayer
 
-jobs:
-  android:
-    name: Build Android APK
-    runs-on: ubuntu-latest
+var score = 0
+var coins = 0
+var diamonds = 0
+var wins = 0
+var distance = 0.0
+var speed = 17.0
+var lane = 1
 
-    container:
-      image: barichello/godot-ci:4.3
+var jump_time = 0.0
+var slide_time = 0.0
+var spawn_timer = 0.0
+var started = false
+var game_over = false
 
-    steps:
-      - name: Checkout Project
-        uses: actions/checkout@v4
+var character = "LALKIYA"
+var skyboard_owned = false
 
-      - name: Find Godot Project
-        shell: bash
-        run: |
-          set -e
+var owned = {
+    "LALKIYA": true,
+    "FEMALE": false,
+    "GOJO_STYLE": false
+}
 
-          PROJECT_FILE=$(find . -type f \
-            -name project.godot \
-            -not -path "./.git/*" \
-            -not -path "./_extracted/*" \
-            -print -quit)
+var objects: Array[Node3D] = []
+var labels = {}
+var touch_start = Vector2.ZERO
 
-          if [ -z "$PROJECT_FILE" ]; then
-            mkdir -p _extracted
+func _ready():
+    rng.randomize()
+    load_game()
+    create_world()
+    create_player()
+    create_ui()
 
-            while IFS= read -r archive; do
-              unzip -oq "$archive" -d _extracted
-            done < <(find . -maxdepth 3 -type f -name "*.zip")
+func _process(delta):
+    if not started or game_over:
+        return
 
-            PROJECT_FILE=$(find _extracted -type f \
-              -name project.godot -print -quit)
-          fi
+    distance += speed * delta
+    score += int(speed * delta)
+    speed = minf(17.0 + distance * 0.0015, 29.0)
 
-          if [ -z "$PROJECT_FILE" ]; then
-            echo "ERROR: project.godot not found"
-            exit 1
-          fi
+    spawn_timer -= delta
 
-          PROJECT_DIR="${PROJECT_FILE%/project.godot}"
+    if spawn_timer <= 0:
+        spawn_row()
+        spawn_timer = maxf(0.65, 1.15 - distance * 0.00015)
 
-          if [ "$PROJECT_DIR" = "$PROJECT_FILE" ]; then
-            PROJECT_DIR="."
-          fi
+    for obj in objects.duplicate():
+        if not is_instance_valid(obj):
+            objects.erase(obj)
+            continue
 
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+        obj.position.z += speed * delta
 
-          echo "Project found: $PROJECT_FILE"
+        if obj.position.z > 12:
+            objects.erase(obj)
+            obj.queue_free()
+            continue
 
-      - name: Check Android Export Preset
-        shell: bash
-        run: |
-          set -e
+        if obj.position.z >= 2.0 and obj.position.z <= 4.0:
+            if int(obj.get_meta("lane", -1)) == lane:
+                if not obj.get_meta("passed", false):
+                    obj.set_meta("passed", true)
 
-          if [ ! -f "$PROJECT_DIR/export_presets.cfg" ]; then
-            echo "ERROR: export_presets.cfg missing"
-            echo "Create an Android export preset in Godot."
-            exit 1
-          fi
+                    if obj.get_meta("kind") == "coin":
+                        coins += 1
+                        objects.erase(obj)
+                        obj.queue_free()
 
-          if ! grep -q 'name="Android"' \
-            "$PROJECT_DIR/export_presets.cfg"; then
-            echo "ERROR: Export preset must be named Android"
-            exit 1
-          fi
+                    elif jump_time <= 0 and slide_time <= 0:
+                        end_run()
 
-          echo "Android preset found."
+    if jump_time > 0:
+        jump_time -= delta
+        player.position.y = 0.7 + sin((0.65 - jump_time) / 0.65 * PI) * 2.0
+    else:
+        player.position.y = 0.7
 
-      - name: Configure Android SDK
-        shell: bash
-        run: |
-          set -e
+    update_ui()
 
-          export ANDROID_HOME=/usr/lib/android-sdk
-          export ANDROID_SDK_ROOT=/usr/lib/android-sdk
+func _input(event):
+    if event is InputEventKey and event.pressed and not event.echo:
+        match event.keycode:
+            KEY_LEFT, KEY_A:
+                change_lane(-1)
+            KEY_RIGHT, KEY_D:
+                change_lane(1)
+            KEY_SPACE, KEY_UP, KEY_W:
+                jump()
+            KEY_DOWN, KEY_S:
+                slide()
+            KEY_ENTER:
+                if game_over:
+                    restart_game()
 
-          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+    if event is InputEventScreenTouch:
+        if event.pressed:
+            touch_start = event.position
+        else:
+            var diff = event.position - touch_start
 
-          if [ ! -d "$ANDROID_HOME" ]; then
-            echo "ERROR: Android SDK not found in container"
-            exit 1
-          fi
+            if diff.length() > 35:
+                if absf(diff.x) > absf(diff.y):
+                    change_lane(1 if diff.x > 0 else -1)
+                elif diff.y < 0:
+                    jump()
+                else:
+                    slide()
 
-          mkdir -p /root/.android
+func create_world():
+    var env = Environment.new()
+    env.background_mode = Environment.BG_SKY
+    env.sky = Sky.new()
+    env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+    env.ambient_light_color = Color(0.48, 0.58, 0.78)
+    env.ambient_light_energy = 0.8
+    env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 
-          if [ ! -f /root/.android/debug.keystore ]; then
-            keytool -genkeypair \
-              -v \
-              -keystore /root/.android/debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
+    var world = WorldEnvironment.new()
+    world.environment = env
+    add_child(world)
 
-          echo "Android SDK ready."
+    var sun = DirectionalLight3D.new()
+    sun.rotation_degrees = Vector3(-48, -28, 0)
+    sun.light_energy = 1.4
+    sun.shadow_enabled = true
+    add_child(sun)
 
-      - name: Import Godot Project
-        shell: bash
-        run: |
-          set -e
+    camera_3d = Camera3D.new()
+    camera_3d.position = Vector3(0, 7, 11.5)
+    camera_3d.rotation_degrees = Vector3(-20, 0, 0)
+    camera_3d.fov = 68
+    add_child(camera_3d)
+    camera_3d.current = true
 
-          godot --version
+    make_box(Vector3(0, -0.35, -25),
+        Vector3(13, 0.5, 90), Color(0.12, 0.16, 0.19))
 
-          godot --headless --editor \
-            --path "$PROJECT_DIR" \
-            --import
+    for l in range(3):
+        var x = (l - 1) * LANE_WIDTH
 
-          echo "Project imported."
+        make_box(Vector3(x, -0.05, -25),
+            Vector3(1.9, 0.12, 90), Color(0.20, 0.19, 0.17))
 
-      - name: Build Android APK
-        shell: bash
-        run: |
-          set -e
+        for z in range(-65, 15, 4):
+            make_box(Vector3(x, 0.04, z),
+                Vector3(1.8, 0.12, 0.35), Color(0.32, 0.23, 0.16))
 
-          mkdir -p "$GITHUB_WORKSPACE/build"
+        for side in [-1, 1]:
+            make_box(Vector3(x + side * 0.68, 0.18, -25),
+                Vector3(0.12, 0.16, 90), Color(0.62, 0.68, 0.73), true)
 
-          godot --headless \
-            --path "$PROJECT_DIR" \
-            --export-debug \
-            "Android" \
-            "$GITHUB_WORKSPACE/build/LALKIYA-RUSH.apk"
+    for side in [-1, 1]:
+        make_box(Vector3(side * 8, 3, -28),
+            Vector3(2, 7, 85), Color(0.10, 0.17, 0.28))
 
-          if [ ! -s "$GITHUB_WORKSPACE/build/LALKIYA-RUSH.apk" ]; then
-            echo "ERROR: APK was not generated"
-            exit 1
-          fi
+        for i in range(18):
+            var b = make_box(
+                Vector3(side * rng.randf_range(9, 15),
+                rng.randf_range(2, 8),
+                -rng.randf_range(5, 80)),
+                Vector3(rng.randf_range(2, 4),
+                rng.randf_range(4, 13),
+                rng.randf_range(3, 7)),
+                Color(0.12, 0.22, 0.36)
+            )
 
-          echo "APK BUILD SUCCESSFUL"
+func create_player():
+    player = Node3D.new()
+    player.position = Vector3(0, 0.7, PLAYER_Z)
+    add_child(player)
+    create_character("LALKIYA")
 
-      - name: Verify APK
-        shell: bash
-        run: |
-          set -e
+func create_character(type):
+    character = type
 
-          ls -lh "$GITHUB_WORKSPACE/build/LALKIYA-RUSH.apk"
+    for child in player.get_children():
+        child.queue_free()
 
-          file "$GITHUB_WORKSPACE/build/LALKIYA-RUSH.apk"
+    var body_color = Color(0.035, 0.04, 0.055)
 
-      - name: Upload Final APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: LALKIYA-RUSH-ANDROID-APK
-          path: build/LALKIYA-RUSH.apk
-          if-no-files-found: error
-          retention-days: 14
-          
+    if type == "FEMALE":
+        body_color = Color(0.65, 0.12, 0.42)
+
+    if type == "GOJO_STYLE":
+        body_color = Color(0.88, 0.88, 0.96)
+
+    add_capsule(player, Vector3(0, 0.9, 0),
+        0.42, 1.15, body_color)
+
+    add_sphere(player, Vector3(0, 1.75, 0),
+        0.38, Color(0.76, 0.53, 0.39))
+
+    add_box_child(player, Vector3(0, 1.42, -0.04),
+        Vector3(0.72, 0.12, 0.48), Color(0.85, 0.04, 0.08))
+
+    add_box_child(player, Vector3(-0.22, 0.18, 0),
+        Vector3(0.22, 0.42, 0.3), Color.WHITE)
+
+    add_box_child(player, Vector3(0.22, 0.18, 0),
+        Vector3(0.22, 0.42, 0.3), Color.WHITE)
+
+    if type == "LALKIYA" and ResourceLoader.exists(FACE_PATH):
+        var texture = load(FACE_PATH) as Texture2D
+
+        if texture:
+            var face = Sprite3D.new()
+            face.texture = texture
+            face.pixel_size = 0.0022
+            face.position = Vector3(0, 1.76, -0.39)
+            face.rotation_degrees = Vector3(0, 180, 0)
+            player.add_child(face)
+
+    if type == "GOJO_STYLE":
+        add_box_child(player, Vector3(0, 2.0, -0.05),
+            Vector3(0.7, 0.16, 0.42), Color.BLACK)
+
+func create_ui():
+    ui = CanvasLayer.new()
+    add_child(ui)
+
+    var panel = PanelContainer.new()
+    panel.position = Vector2(18, 16)
+    panel.custom_minimum_size = Vector2(330, 110)
+    ui.add_child(panel)
+
+    var v = VBoxContainer.new()
+    panel.add_child(v)
+
+    labels["score"] = make_label(v, "SCORE 0")
+    labels["wallet"] = make_label(v, "COINS 0  DIAMONDS 0")
+    labels["distance"] = make_label(v, "DISTANCE 0 M")
+
+    var menu = HBoxContainer.new()
+    menu.position = Vector2(15, 135)
+    ui.add_child(menu)
+
+    add_button(menu, "START", start_game)
+    add_button(menu, "MISSIONS", show_missions)
+    add_button(menu, "SHOP", show_shop)
+
+    var controls = HBoxContainer.new()
+    controls.position = Vector2(15, 590)
+    ui.add_child(controls)
+
+    add_button(controls, "LEFT", func(): change_lane(-1))
+    add_button(controls, "JUMP", jump)
+    add_button(controls, "SLIDE", slide)
+    add_button(controls, "RIGHT", func(): change_lane(1))
+
+    labels["message"] = Label.new()
+    labels["message"].position = Vector2(300, 270)
+    labels["message"].size = Vector2(650, 180)
+    labels["message"].horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+    labels["message"].vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+    labels["message"].add_theme_font_size_override("font_size", 28)
+    ui.add_child(labels["message"])
+
+    labels["message"].text = "LALKIYA RUSH\nRUN • COLLECT • WIN"
+
+func make_label(parent, value):
+    var l = Label.new()
+    l.text = value
+    l.add_theme_font_size_override("font_size", 19)
+    parent.add_child(l)
+    return l
+
+func add_button(parent, title, callback):
+    var b = Button.new()
+    b.text = title
+    b.custom_minimum_size = Vector2(105, 48)
+    b.pressed.connect(callback)
+    parent.add_child(b)
+
+func start_game():
+    if game_over:
+        restart_game()
+
+    started = true
+    labels["message"].text = ""
+
+func change_lane(direction):
+    if not started or game_over:
+        return
+
+    lane = clampi(lane + direction, 0, 2)
+    player.position.x = (lane - 1) * LANE_WIDTH
+
+func jump():
+    if started and not game_over and jump_time <= 0:
+        jump_time = 0.65
+
+func slide():
+    if started and not game_over:
+        slide_time = 0.8
+        player.scale.y = 0.65
+
+        get_tree().create_timer(0.8).timeout.connect(
+            func():
+                if is_instance_valid(player):
+                    player.scale.y = 1.0
+        )
+
+func spawn_row():
+    var obstacle_lane = rng.randi_range(0, 2)
+    var kind = "train" if rng.randf() < 0.55 else "barrier"
+
+    spawn_obstacle(obstacle_lane, kind)
+
+    for l in range(3):
+        if l != obstacle_lane and rng.randf() < 0.72:
+            spawn_coin(l)
+
+func spawn_obstacle(l, kind):
+    var node = Node3D.new()
+    node.position = Vector3((l - 1) * LANE_WIDTH, 0, -65)
+    node.set_meta("kind", kind)
+    node.set_meta("lane", l)
+    add_child(node)
+
+    if kind == "train":
+        add_box_child(node, Vector3(0, 1.35, 0),
+            Vector3(2, 2.7, 5.2), Color(0.72, 0.08, 0.07))
+
+        add_box_child(node, Vector3(0, 2, -2.64),
+            Vector3(1.65, 0.65, 0.08), Color(0.2, 0.72, 0.95))
+
+        for x in [-0.65, 0.65]:
+            add_sphere_child(node, Vector3(x, 0.35, -2.7),
+                0.16, Color(0.95, 0.82, 0.2))
+    else:
+        add_box_child(node, Vector3(0, 0.65, 0),
+            Vector3(1.8, 1.3, 0.8), Color(0.95, 0.48, 0.04))
+
+    objects.append(node)
+
+func spawn_coin(l):
+    var node = Node3D.new()
+    node.position = Vector3((l - 1) * LANE_WIDTH, 1.2, -65)
+    node.set_meta("kind", "coin")
+    node.set_meta("lane", l)
+    add_child(node)
+
+    add_sphere_child(node, Vector3.ZERO, 0.38,
+        Color(1.0, 0.72, 0.04), true)
+
+    objects.append(node)
+
+func end_run():
+    game_over = true
+    started = false
+
+    labels["message"].text = "GAME OVER\nSCORE: %d\nPress START" % score
+
+    coins += int(score / 100)
+    save_game()
+    update_ui()
+
+func restart_game():
+    for obj in objects:
+        if is_instance_valid(obj):
+            obj.queue_free()
+
+    objects.clear()
+
+    score = 0
+    distance = 0
+    speed = 17
+    spawn_timer = 0
+    lane = 1
+
+    player.position = Vector3(0, 0.7, PLAYER_Z)
+    game_over = false
+    started = true
+
+func show_missions():
+    labels["message"].text = (
+        "MISSIONS\n"
+        + "RUN 500 METRES: %d/500\n" % int(distance)
+        + "COLLECT 100 COINS: %d/100\n" % coins
+        + "SCORE 2000: %d/2000" % score
+    )
+
+func show_shop():
+    labels["message"].text = (
+        "LALKIYA SHOP\n"
+        + "FEMALE RUNNER: 1000 COINS\n"
+        + "GOJO STYLE: 500 DIAMONDS\n"
+        + "BLUE SKYBOARD: 750 DIAMONDS"
+    )
+
+    add_button(ui, "BUY FEMALE", buy_female)
+    add_button(ui, "BUY GOJO", buy_gojo)
+    add_button(ui, "BUY BOARD", buy_board)
+
+func buy_female():
+    if owned["FEMALE"]:
+        create_character("FEMALE")
+    elif coins >= 1000:
+        coins -= 1000
+        owned["FEMALE"] = true
+        create_character("FEMALE")
+        save_game()
+    else:
+        labels["message"].text = "NEED 1000 COINS"
+
+    update_ui()
+
+func buy_gojo():
+    if owned["GOJO_STYLE"]:
+        create_character("GOJO_STYLE")
+    elif diamonds >= 500:
+        diamonds -= 500
+        owned["GOJO_STYLE"] = true
+        create_character("GOJO_STYLE")
+        save_game()
+    else:
+        labels["message"].text = "NEED 500 DIAMONDS"
+
+    update_ui()
+
+func buy_board():
+    if skyboard_owned:
+        labels["message"].text = "SKYBOARD ALREADY OWNED"
+    elif diamonds >= 750:
+        diamonds -= 750
+        skyboard_owned = true
+        save_game()
+        labels["message"].text = "BLUE SKYBOARD UNLOCKED"
+    else:
+        labels["message"].text = "NEED 750 DIAMONDS"
+
+    update_ui()
+
+func update_ui():
+    if not is_instance_valid(ui):
+        return
+
+    labels["score"].text = "SCORE: %d" % score
+    labels["wallet"].text = "COINS: %d   BLUE DIAMONDS: %d" % [coins, diamonds]
+    labels["distance"].text = "DISTANCE: %d M   WINS: %d" % [int(distance), wins]
+
+func save_game():
+    var cfg = ConfigFile.new()
+
+    cfg.set_value("player", "coins", coins)
+    cfg.set_value("player", "diamonds", diamonds)
+    cfg.set_value("player", "wins", wins)
+    cfg.set_value("player", "owned", owned)
+    cfg.set_value("player", "character", character)
+    cfg.set_value("player", "skyboard", skyboard_owned)
+
+    cfg.save(SAVE_PATH)
+
+func load_game():
+    var cfg = ConfigFile.new()
+
+    if cfg.load(SAVE_PATH) == OK:
+        coins = int(cfg.get_value("player", "coins", 0))
+        diamonds = int(cfg.get_value("player", "diamonds", 0))
+        wins = int(cfg.get_value("player", "wins", 0))
+        owned = cfg.get_value("player", "owned", owned)
+        character = str(cfg.get_value("player", "character", "LALKIYA"))
+        skyboard_owned = bool(cfg.get_value("player", "skyboard", false))
+
+func make_box(pos, size, color, metallic = false):
+    var m = MeshInstance3D.new()
+    var mesh = BoxMesh.new()
+    mesh.size = size
+    m.mesh = mesh
+    m.position = pos
+    m.material_override = make_material(color, metallic)
+    add_child(m)
+    return m
+
+func make_material(color, metallic = false):
+    var mat = StandardMaterial3D.new()
+    mat.albedo_color = color
+    mat.roughness = 0.3 if metallic else 0.65
+    mat.metallic = 0.7 if metallic else 0.0
+    return mat
+
+func add_box_child(parent, pos, size, color):
+    var m = MeshInstance3D.new()
+    var mesh = BoxMesh.new()
+    mesh.size = size
+    m.mesh = mesh
+    m.position = pos
+    m.material_override = make_material(color)
+    parent.add_child(m)
+
+func add_sphere(parent, pos, radius, color):
+    var m = MeshInstance3D.new()
+    var mesh = SphereMesh.new()
+    mesh.radius = radius
+    mesh.height = radius * 2.0
+    m.mesh = mesh
+    m.position = pos
+    m.material_override = make_material(color)
+    parent.add_child(m)
+
+func add_sphere_child(parent, pos, radius, color, metallic = false):
+    var m = MeshInstance3D.new()
+    var mesh = SphereMesh.new()
+    mesh.radius = radius
+    mesh.height = radius * 2.0
+    m.mesh = mesh
+    m.position = pos
+    m.material_override = make_material(color, metallic)
+    parent.add_child(m)
+
+func add_capsule(parent, pos, radius, height, color):
+    var m = MeshInstance3D.new()
+    var mesh = CapsuleMesh.new()
+    mesh.radius = radius
+    mesh.height = height
+    m.mesh = mesh
+    m.position = pos
+    m.material_override = make_material(color)
+    parent.add_child(m)
+    
